@@ -21,6 +21,7 @@ test-results/
 playwright-report/
 tests/e2e/artifacts/
 tests/e2e/screenshots/
+/*.png
 tests/e2e/__pycache__/
 __pycache__/
 *.pyc

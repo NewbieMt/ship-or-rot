@@ -823,6 +823,7 @@ export interface GameState {
   screenFlashTimer: number;
   screenFlashColor: string;
   swapFlashTimer: number;
+  swapCooldown?: number;
 
   duoUltTimer: number;
   duoUltPhase: 0 | 1 | 2 | 3; // 0=idle, 1=comic beat/tag, 2=monolith slam, 3=fade
@@ -1101,6 +1102,9 @@ export interface ReplayData {
   seed: number;
   mode: GameMode;
   dateKey?: string;
+  heroStart?: HeroId;
+  megacaveMode?: boolean;
+  mutators?: EndlessMutatorId[];
   metaHash: string;
   rleInputs: string;
   finalTick: number;
