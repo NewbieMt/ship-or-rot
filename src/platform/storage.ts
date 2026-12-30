@@ -32,6 +32,7 @@ export const REPLAY_MAX_BYTES = 256 * 1024; // 256 KiB hard ceiling
 export const CUSTOM_SEED_MAX_LEN = 64;
 const MAX_RLE_LEN = 200_000;
 const MAX_FINAL_TICK = 10_000_000;
+const MAX_SAFE_STAT = 1_000_000_000_000; // 1e12 sane safe integer ceiling
 const MAX_ACHIEVEMENTS = 64;
 const MAX_DAILY_ENTRIES = 180;
 
@@ -55,6 +56,12 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const HEX_HASH_RE = /^[0-9a-f]{8}$/i;
 const SAFE_RLE_RE = /^[\x20-\x7e]*$/;
 const PURE_UINT_RE = /^[0-9]{1,10}$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/g;
+
+function sanitizeControlChars(str: string): string {
+  return str.replace(CONTROL_CHARS_RE, '');
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -69,9 +76,9 @@ function clampFinite(value: unknown, fallback: number, min: number, max: number)
   return Math.min(max, Math.max(min, value));
 }
 
-function nonNegInt(value: unknown, fallback = 0): number {
+function nonNegInt(value: unknown, fallback = 0, max = MAX_SAFE_STAT): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.floor(value));
+  return Math.min(max, Math.max(0, Math.floor(value)));
 }
 
 function utf8ByteLength(str: string): number {
@@ -84,8 +91,14 @@ function utf8ByteLength(str: string): number {
     if (code <= 0x7f) bytes += 1;
     else if (code <= 0x7ff) bytes += 2;
     else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      i += 1;
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        // Lone high surrogate encodes as 3-byte replacement char in UTF-8.
+        bytes += 3;
+      }
     } else bytes += 3;
   }
   return bytes;
@@ -126,7 +139,16 @@ export function createDefaultSave(): MetaSave {
     achievements: [],
     leaderboard: [],
     dailyBest: {},
-    unlockedModes: ['standard', 'quota_burn', 'ponytail_ultra', 'ultracave_blitz', 'boss_rush', 'endless', 'daily'],
+    unlockedModes: [
+      'standard',
+      'quota_burn',
+      'ponytail_ultra',
+      'ultracave_blitz',
+      'boss_rush',
+      'endless',
+      'daily',
+      'custom',
+    ],
     megacaveUnlocked: false,
     settings: cloneDefaultSettings(),
     lastReplay: null,
@@ -147,7 +169,7 @@ function sanitizeRenderSettings(raw: unknown): RenderSettings {
     showLineNumbers: typeof raw.showLineNumbers === 'boolean' ? raw.showLineNumbers : base.showLineNumbers,
     showDamageNumbers: typeof raw.showDamageNumbers === 'boolean' ? raw.showDamageNumbers : base.showDamageNumbers,
     megacaveSkin: typeof raw.megacaveSkin === 'boolean' ? raw.megacaveSkin : base.megacaveSkin,
-    maxDpr: clampFinite(raw.maxDpr, base.maxDpr, 1, 3),
+    maxDpr: clampFinite(raw.maxDpr, Math.min(2, base.maxDpr), 1, 2),
   };
 }
 
@@ -197,9 +219,10 @@ function sanitizeSettings(raw: unknown): GameSettings {
 function sanitizeLabLevels(raw: unknown): Record<string, number> {
   const out: Record<string, number> = {};
   if (!isPlainObject(raw)) return out;
-  for (const key of Object.keys(raw)) {
+  for (const rawKey of Object.keys(raw)) {
+    const key = sanitizeControlChars(rawKey);
     if (FORBIDDEN_KEYS.has(key) || key.length === 0 || key.length > 64) continue;
-    const val = raw[key];
+    const val = raw[rawKey];
     if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
       out[key] = Math.min(20, Math.floor(val));
     }
@@ -212,10 +235,12 @@ function sanitizeAchievements(raw: unknown): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of raw) {
-    if (typeof item !== 'string' || item.length === 0 || item.length > 64) continue;
-    if (seen.has(item)) continue;
-    seen.add(item);
-    out.push(item);
+    if (typeof item !== 'string') continue;
+    const clean = sanitizeControlChars(item);
+    if (clean.length === 0 || clean.length > 64) continue;
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
     if (out.length >= MAX_ACHIEVEMENTS) break;
   }
   return out;
@@ -226,14 +251,18 @@ function sanitizeLeaderboard(raw: unknown): LeaderboardEntry[] {
   const entries: LeaderboardEntry[] = [];
   for (const item of raw) {
     if (!isPlainObject(item)) continue;
-    if (typeof item.id !== 'string' || item.id.length === 0 || item.id.length > 80) continue;
+    if (typeof item.id !== 'string') continue;
+    const cleanId = sanitizeControlChars(item.id);
+    if (cleanId.length === 0 || cleanId.length > 80) continue;
     if (typeof item.score !== 'number' || !Number.isFinite(item.score) || item.score < 0) continue;
     if (typeof item.wave !== 'number' || !Number.isFinite(item.wave) || item.wave < 0) continue;
     if (typeof item.mode !== 'string' || !VALID_MODES.has(item.mode as GameMode)) continue;
     if (typeof item.seed !== 'number' || !Number.isFinite(item.seed)) continue;
     if (typeof item.victory !== 'boolean') continue;
     if (typeof item.finalHash !== 'string' || !HEX_HASH_RE.test(item.finalHash)) continue;
-    if (typeof item.playedAtUtc !== 'string' || item.playedAtUtc.length > 40) continue;
+    if (typeof item.playedAtUtc !== 'string') continue;
+    const cleanPlayedAt = sanitizeControlChars(item.playedAtUtc);
+    if (cleanPlayedAt.length > 40) continue;
     const voiceMode: VoiceMode =
       typeof item.voiceMode === 'string' && VALID_VOICES.has(item.voiceMode as VoiceMode)
         ? (item.voiceMode as VoiceMode)
@@ -244,20 +273,23 @@ function sanitizeLeaderboard(raw: unknown): LeaderboardEntry[] {
         : 'ponytail';
 
     const entry: LeaderboardEntry = {
-      id: item.id,
-      score: Math.floor(item.score),
-      wave: Math.floor(item.wave),
+      id: cleanId,
+      score: nonNegInt(item.score, 0),
+      wave: nonNegInt(item.wave, 0, MAX_FINAL_TICK),
       mode: item.mode as GameMode,
       seed: (Math.trunc(item.seed) >>> 0),
       victory: item.victory,
       linesDeleted: nonNegInt(item.linesDeleted, 0),
       finalHash: item.finalHash.toLowerCase(),
-      playedAtUtc: item.playedAtUtc,
+      playedAtUtc: cleanPlayedAt,
       voiceMode,
       heroEnd,
     };
-    if (typeof item.dateKey === 'string' && item.dateKey.length <= 32) {
-      entry.dateKey = item.dateKey;
+    if (typeof item.dateKey === 'string') {
+      const cleanDateKey = sanitizeControlChars(item.dateKey);
+      if (cleanDateKey.length <= 32) {
+        entry.dateKey = cleanDateKey;
+      }
     }
     entries.push(entry);
   }
@@ -269,16 +301,17 @@ function sanitizeDailyBest(raw: unknown): MetaSave['dailyBest'] {
   const out: MetaSave['dailyBest'] = {};
   if (!isPlainObject(raw)) return out;
   let count = 0;
-  for (const key of Object.keys(raw)) {
+  for (const rawKey of Object.keys(raw)) {
+    const key = sanitizeControlChars(rawKey);
     if (FORBIDDEN_KEYS.has(key) || key.length === 0 || key.length > 32) continue;
-    const item = raw[key];
+    const item = raw[rawKey];
     if (!isPlainObject(item)) continue;
     if (typeof item.score !== 'number' || !Number.isFinite(item.score) || item.score < 0) continue;
     if (typeof item.hash !== 'string' || !HEX_HASH_RE.test(item.hash)) continue;
     out[key] = {
-      score: Math.floor(item.score),
+      score: nonNegInt(item.score, 0),
       hash: item.hash.toLowerCase(),
-      wave: nonNegInt(item.wave, 0),
+      wave: nonNegInt(item.wave, 0, MAX_FINAL_TICK),
       victory: Boolean(item.victory),
     };
     count += 1;
@@ -299,6 +332,15 @@ function sanitizeUnlockedModes(raw: unknown): GameMode[] {
   return Array.from(set);
 }
 
+const VALID_MUTATORS = new Set<string>([
+  'o_n2_surge',
+  'cache_bust',
+  'no_deps_ironman',
+  'fail_closed_review',
+  'cavecrew_swarm',
+  'no_trigger_debt',
+]);
+
 function validateReplayObject(raw: unknown): { ok: true; replay: ReplayData } | { ok: false; error: string } {
   if (!isPlainObject(raw)) {
     return { ok: false, error: 'Replay payload must be a JSON object.' };
@@ -314,6 +356,22 @@ function validateReplayObject(raw: unknown): { ok: true; replay: ReplayData } | 
   }
   if (raw.dateKey !== undefined && (typeof raw.dateKey !== 'string' || raw.dateKey.length > 32)) {
     return { ok: false, error: 'Replay dateKey is invalid.' };
+  }
+  if (raw.heroStart !== undefined && (typeof raw.heroStart !== 'string' || !VALID_HEROES.has(raw.heroStart as HeroId))) {
+    return { ok: false, error: 'Replay heroStart is unrecognized.' };
+  }
+  if (raw.megacaveMode !== undefined && typeof raw.megacaveMode !== 'boolean') {
+    return { ok: false, error: 'Replay megacaveMode must be a boolean.' };
+  }
+  if (raw.mutators !== undefined) {
+    if (!Array.isArray(raw.mutators) || raw.mutators.length > 16) {
+      return { ok: false, error: 'Replay mutators must be a valid array.' };
+    }
+    for (const m of raw.mutators) {
+      if (typeof m !== 'string' || !VALID_MUTATORS.has(m)) {
+        return { ok: false, error: 'Replay contains an unrecognized mutator.' };
+      }
+    }
   }
   if (typeof raw.metaHash !== 'string' || !HEX_HASH_RE.test(raw.metaHash)) {
     return { ok: false, error: 'Replay metaHash must be an 8-character hex digest.' };
@@ -350,11 +408,25 @@ function validateReplayObject(raw: unknown): { ok: true; replay: ReplayData } | 
     metaHash: raw.metaHash.toLowerCase(),
     rleInputs: raw.rleInputs,
     finalTick: raw.finalTick,
-    finalScore: Math.floor(raw.finalScore),
+    finalScore: nonNegInt(raw.finalScore, 0),
     finalHash: raw.finalHash.toLowerCase(),
   };
   if (typeof raw.dateKey === 'string') {
-    replay.dateKey = raw.dateKey;
+    const cleanDateKey = sanitizeControlChars(raw.dateKey);
+    if (cleanDateKey.length > 0) {
+      replay.dateKey = cleanDateKey;
+    }
+  }
+  if (typeof raw.heroStart === 'string' && VALID_HEROES.has(raw.heroStart as HeroId)) {
+    replay.heroStart = raw.heroStart as HeroId;
+  }
+  if (typeof raw.megacaveMode === 'boolean') {
+    replay.megacaveMode = raw.megacaveMode;
+  }
+  if (Array.isArray(raw.mutators)) {
+    replay.mutators = raw.mutators.filter(
+      (m): m is NonNullable<ReplayData['mutators']>[number] => typeof m === 'string' && VALID_MUTATORS.has(m),
+    );
   }
   return { ok: true, replay };
 }
@@ -468,8 +540,9 @@ export function importReplayJson(
   if (trimmed.length === 0) {
     return { ok: false, error: 'Replay JSON is empty.' };
   }
-  if (utf8ByteLength(trimmed) > REPLAY_MAX_BYTES) {
-    return { ok: false, error: `Replay exceeds 256 KB limit (${utf8ByteLength(trimmed)} bytes).` };
+  const byteLen = utf8ByteLength(trimmed);
+  if (byteLen > REPLAY_MAX_BYTES) {
+    return { ok: false, error: `Replay exceeds 256 KB limit (${byteLen} bytes).` };
   }
 
   let parsed: unknown;

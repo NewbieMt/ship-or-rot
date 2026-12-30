@@ -47,7 +47,7 @@ const HERO_LABELS: Record<HeroId, string> = {
 };
 
 const BOSS_NAMES: Record<BossKind, { en: string; vi: string }> = {
-  bloat_hydra: { en: 'BLOAT HYDRA', vi: 'MÃNG XÀ PHÌNH MÃ' },
+  bloat_hydra: { en: 'BLOAT HYDRA', vi: 'MÃNG XÀ PHÌNH TO' },
   calendar_335: { en: '335-LINE CALENDAR', vi: 'LỊCH 335 DÒNG' },
   spaghetti_leviathan: { en: 'SPAGHETTI LEVIATHAN', vi: 'THỦY QUÁI SPAGHETTI' },
   infinite_loop_singularity: { en: 'INFINITE-LOOP SINGULARITY', vi: 'KỲ DỊ VÒNG LẶP VÔ HẠN' },
@@ -97,6 +97,8 @@ export class HudController {
   private lastLang: Lang = 'en';
   private lastVoice: VoiceMode = 'caveman';
   private isMuted = false;
+  private toastText = '';
+  private toastUpdatesLeft = 0;
 
   // Ponytail Band refs
   private readonly bandModeEl: HTMLSpanElement;
@@ -146,6 +148,7 @@ export class HudController {
   private readonly hpReadoutEl: HTMLDivElement;
 
   private readonly coreHpBoxEl: HTMLDivElement;
+  private readonly coreTitleEl: HTMLSpanElement;
   private readonly coreHpTextEl: HTMLSpanElement;
   private readonly coreHpFillEl: HTMLDivElement;
   private readonly coreUptimeEl: HTMLSpanElement;
@@ -167,6 +170,8 @@ export class HudController {
   private readonly barkBoxEl: HTMLDivElement;
   private readonly barkSpeakerEl: HTMLSpanElement;
   private readonly barkTextEl: HTMLSpanElement;
+
+  private readonly toastEl: HTMLDivElement;
 
   private readonly fakeVictoryEl: HTMLDivElement;
   private readonly fakeVictoryTitleEl: HTMLDivElement;
@@ -341,12 +346,12 @@ export class HudController {
     const coreCluster = makeEl('div', 'hud-core-cluster');
     this.coreHpBoxEl = makeEl('div', 'hud-core-card', 'hud-core-hp');
     const coreHeader = makeEl('div', 'core-header');
-    const coreTitle = makeEl('span', 'core-title');
-    coreTitle.textContent = 'PROD CORE';
+    this.coreTitleEl = makeEl('span', 'core-title');
+    this.coreTitleEl.textContent = 'PROD CORE';
     this.pagerBadgeEl = makeEl('span', 'pager-badge hidden');
     this.pagerBadgeEl.textContent = '3 AM PAGER';
     this.coreUptimeEl = makeEl('span', 'core-uptime');
-    coreHeader.append(coreTitle, this.pagerBadgeEl, this.coreUptimeEl);
+    coreHeader.append(this.coreTitleEl, this.pagerBadgeEl, this.coreUptimeEl);
 
     this.coreHpTextEl = makeEl('span', 'core-hp-text mono-val');
     const coreTrack = makeEl('div', 'meter-track');
@@ -391,6 +396,11 @@ export class HudController {
     this.ultBtnEl.append(ultHead, ultTrack, ultKey);
 
     bottomDock.append(heroCluster, coreCluster, this.ultBtnEl);
+
+    // ---------------- Achievement Unlock Toast ----------------
+    this.toastEl = makeEl('div', 'hud-toast hidden', 'hud-toast');
+    this.toastEl.setAttribute('role', 'status');
+    this.toastEl.setAttribute('aria-live', 'polite');
 
     // ---------------- Fake Victory Glitch Overlay ----------------
     this.fakeVictoryEl = makeEl('div', 'hud-fake-victory hidden', 'hud-fake-victory');
@@ -447,6 +457,7 @@ export class HudController {
       band,
       topMeta,
       this.bossBarEl,
+      this.toastEl,
       this.ladderEl,
       this.barkBoxEl,
       bottomDock,
@@ -529,10 +540,24 @@ export class HudController {
   /**
    * Optional helper so the composition root can toggle mute button text cleanly.
    */
-  setMuted(muted: boolean): void {
+  setMuted(muted: boolean, lang: Lang = this.lastLang): void {
     this.isMuted = muted;
-    this.setText('muteBtn', this.btnMuteEl, muted ? 'MUTED' : 'SFX ON');
+    this.lastLang = lang;
+    const isVi = lang === 'vi';
+    const label = muted ? (isVi ? 'TẮT ÂM' : 'MUTED') : isVi ? 'BẬT ÂM' : 'SFX ON';
+    this.setText('muteBtn', this.btnMuteEl, label);
     this.setClass('muteBtnCls', this.btnMuteEl, muted ? 'band-btn is-muted' : 'band-btn');
+  }
+
+  /**
+   * Displays a transient non-blocking toast (e.g., mid-run achievement unlock).
+   * Decremented on HUD update ticks so zero setTimeout timers are created.
+   */
+  showAchievementToast(message: string, durationUpdates = 48): void {
+    this.toastText = message;
+    this.toastUpdatesLeft = Math.max(12, Math.floor(durationUpdates));
+    this.setText('toastTxt', this.toastEl, this.toastText);
+    this.setClass('toastCls', this.toastEl, 'hud-toast is-active');
   }
 
   showFakeVictory(active: boolean): void {
@@ -549,6 +574,7 @@ export class HudController {
   }
 
   update(snap: HudSnapshot, lang: Lang, voice: VoiceMode, fps: number, backend: string): void {
+    const langChanged = this.lastLang !== lang;
     this.lastLang = lang;
     this.lastVoice = voice;
     const isVi = lang === 'vi';
@@ -558,7 +584,7 @@ export class HudController {
     this.setText('bandMode', this.bandModeEl, modeLabel);
 
     const quotaPct = Math.max(0, Math.min(100, Number.isFinite(snap.quotaPct) ? snap.quotaPct : 0));
-    const quotaPrefix = snap.quotaOverload ? 'OVERLOAD ' : 'QUOTA ';
+    const quotaPrefix = snap.quotaOverload ? (isVi ? 'QUÁ TẢI ' : 'OVERLOAD ') : 'QUOTA ';
     this.setText(
       'bandQuotaText',
       this.bandQuotaTextEl,
@@ -574,17 +600,24 @@ export class HudController {
     this.setText('bandReuse', this.bandReuseEl, `${isVi ? 'TÁI' : 'REUSE'} ${Math.round(snap.reusePct)}%`);
     const testsBadge =
       snap.testsStatus === 'PASS'
-        ? '✓ PASS'
+        ? isVi
+          ? '✓ XANH'
+          : '✓ PASS'
         : snap.testsStatus === 'WARN'
-          ? '⚠ WARN'
-          : '✗ FAIL';
+          ? isVi
+            ? '⚠ CẢNH'
+            : '⚠ WARN'
+          : isVi
+            ? '✗ LỖI'
+            : '✗ FAIL';
     this.setText('bandTests', this.bandTestsEl, testsBadge);
     this.setClass(
       'bandTestsCls',
       this.bandTestsEl,
       `band-chip band-tests is-${snap.testsStatus.toLowerCase()}`,
     );
-    this.setText('bandLines', this.bandLinesEl, `-${fmtNum(snap.linesDeleted)} LOC`);
+    const locDeleted = Math.max(0, Math.floor(Number.isFinite(snap.linesDeleted) ? snap.linesDeleted : 0));
+    this.setText('bandLines', this.bandLinesEl, locDeleted > 0 ? `-${fmtNum(locDeleted)} LOC` : '0 LOC');
 
     const safeFps = Number.isFinite(fps) ? Math.max(0, Math.round(fps)) : 0;
     this.setText('fps', this.bandFpsEl, `${safeFps} FPS`);
@@ -593,8 +626,8 @@ export class HudController {
     this.setAttr('backendAttr', this.bandBackendEl, 'data-backend', normBackend);
     this.setText('backendTxt', this.bandBackendEl, normBackend === 'webgl2' ? 'WGL2' : 'C2D');
     this.setText('pauseLbl', this.btnPauseEl, isVi ? 'TẠM DỪNG' : 'PAUSE');
-    if (this.cache.get('muteBtn') === undefined) {
-      this.setMuted(this.isMuted);
+    if (langChanged || this.cache.get('muteBtn') === undefined) {
+      this.setMuted(this.isMuted, lang);
     }
 
     // Wave / Score / Combo
@@ -613,11 +646,9 @@ export class HudController {
     this.setText('comboRank', this.comboRankEl, snap.comboRank);
     this.setClass('comboRankCls', this.comboRankEl, `combo-rank rank-${snap.comboRank.toLowerCase()}`);
     this.setText('comboCount', this.comboCountEl, `${snap.combo}x`);
-    this.setWidth(
-      'comboW',
-      this.comboFillEl,
-      `${Math.max(0, Math.min(100, snap.comboTimerPct * (snap.comboTimerPct <= 1 ? 100 : 1))).toFixed(1)}%`,
-    );
+    // snapshot.comboTimerPct is already normalized to 0..100 integer percentage.
+    const comboPct = Math.max(0, Math.min(100, Number.isFinite(snap.comboTimerPct) ? snap.comboTimerPct : 0));
+    this.setWidth('comboW', this.comboFillEl, `${comboPct.toFixed(1)}%`);
     this.setText('cacheBadge', this.cacheBadgeEl, snap.warmCacheActive ? 'CACHE+' : '');
 
     // Boss Multi-Phase Bar
@@ -649,6 +680,14 @@ export class HudController {
       this.setAttr('bossId', this.bossBarEl, 'data-boss-id', '');
     }
 
+    // Achievement Toast Auto-Decay (no timers)
+    if (this.toastUpdatesLeft > 0) {
+      this.toastUpdatesLeft -= 1;
+      if (this.toastUpdatesLeft <= 0) {
+        this.setClass('toastCls', this.toastEl, 'hud-toast hidden');
+      }
+    }
+
     // 6-Rung Ladder Sidebar
     this.setText('ladderTitle', this.ladderTitleEl, isVi ? 'THANG 6' : '6-RUNG');
     for (let i = 0; i < this.rungEls.length; i++) {
@@ -669,11 +708,19 @@ export class HudController {
       const roleHint =
         activeHero.id === 'ponytail'
           ? activeHero.chargeReady
-            ? '1-LINE CRIT!'
-            : '[Q] SWAP'
+            ? isVi
+              ? 'CHÍ MẠNG 1D!'
+              : '1-LINE CRIT!'
+            : isVi
+              ? '[Q] ĐỔI'
+              : '[Q] SWAP'
           : activeHero.id === 'caveman'
-            ? 'COMPRESS'
-            : 'RUNE SEAL';
+            ? isVi
+              ? 'NÉN'
+              : 'COMPRESS'
+            : isVi
+              ? 'ẤN KÝ'
+              : 'RUNE SEAL';
       this.setText('heroRole', this.heroRoleEl, roleHint);
       this.setText(
         'heroHpTxt',
@@ -685,7 +732,9 @@ export class HudController {
     }
 
     if (benchedHero) {
-      this.setText('benchName', this.benchNameEl, `BENCH: ${HERO_LABELS[benchedHero.id]}`);
+      const benchLabel = isVi ? 'DỰ BỊ' : 'BENCH';
+      // Trailing space guarantees readable separation in both flex layout and concatenated textContent.
+      this.setText('benchName', this.benchNameEl, `${benchLabel}: ${HERO_LABELS[benchedHero.id]} `);
       this.setText(
         'benchHp',
         this.benchHpEl,
@@ -708,6 +757,8 @@ export class HudController {
     );
 
     // Prod Core HP + Sockets + Drones + Pager
+    this.setText('coreTitle', this.coreTitleEl, isVi ? 'LÕI PROD' : 'PROD CORE');
+    this.setText('pagerTxt', this.pagerBadgeEl, isVi ? 'BÁO ĐỘNG 3H' : '3 AM PAGER');
     this.setText(
       'coreHpTxt',
       this.coreHpTextEl,
@@ -751,7 +802,7 @@ export class HudController {
         'debtTxt',
         this.debtTextEl,
         `shortcut: ${snap.debtCount} · ${Math.ceil(snap.debtPending)} DMG` +
-          (snap.debtNoTrigger > 0 ? ` · ${snap.debtNoTrigger} NO-TRIG!` : ''),
+          (snap.debtNoTrigger > 0 ? ` · ${snap.debtNoTrigger} ${isVi ? 'CHƯA KÍCH!' : 'NO-TRIG!'}` : ''),
       );
     } else {
       this.setClass('debtCls', this.debtBarEl, 'hud-debt-bar hidden');

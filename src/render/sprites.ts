@@ -330,17 +330,17 @@ export function drawProdCore(
   ctx.setLineDash([]);
   ctx.restore();
 
-  // Glowing furnace hearth core
+  // Glowing furnace hearth core (moderated inner luminance keeps PROD/3AM crisp under bloom)
   const innerR = r * (0.48 + pulse * 0.07 + core.bonfireHeat * 0.0014);
-  ctx.fillStyle = core.hitFlash > 0 ? '#FFFFFF' : heartCol;
+  ctx.fillStyle = core.hitFlash > 0 ? '#e2e8f0' : heartCol;
   ctx.beginPath();
   ctx.arc(0, 0, innerR, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = '#FFFFFF';
-  ctx.globalAlpha = 0.88;
+  ctx.fillStyle = crit ? '#fca5a5' : pal.roleCore.core;
+  ctx.globalAlpha = 0.56;
   ctx.beginPath();
-  ctx.arc(0, 0, innerR * 0.52, 0, Math.PI * 2);
+  ctx.arc(0, 0, innerR * 0.62, 0, Math.PI * 2);
   ctx.fill();
   ctx.globalAlpha = 1;
 
@@ -1490,8 +1490,8 @@ export function drawEnemy(
         for (let i = -2; i <= 2; i++) {
           ctx.fillRect(i * r * 0.3 - 1.5, -r * 0.14, 3, 4);
         }
-        // Suspicious red/white jittering eyes
-        ctx.fillStyle = '#EF4444';
+        // Suspicious jittering eyes (colorblind-safe role color)
+        ctx.fillStyle = pal.roles.bug;
         ctx.beginPath();
         ctx.arc(-r * 0.38 + twitch * 0.5, r * 0.04, 2.7, 0, Math.PI * 2);
         ctx.arc(r * 0.38 - twitch * 0.5, r * 0.04, 2.7, 0, Math.PI * 2);
@@ -1793,41 +1793,49 @@ function drawBossCalendar(
   ctx.translate(boss.pos.x, boss.pos.y);
   ctx.rotate(Math.sin(nowSec * 1.8) * 0.05);
 
-  // Heavy halo & slab body
+  // Heavy halo & crisp warm-parchment slab body (prevents bloom blowout!)
   ctx.fillStyle = pal.haloColor;
   ctx.fillRect(-w * 0.5 - 6, -h * 0.5 - 6, w + 12, h + 12);
 
-  ctx.fillStyle = flash ? '#FFFFFF' : '#F8FAFC';
-  ctx.strokeStyle = pal.roles.risk;
+  ctx.fillStyle = flash ? '#ece6d8' : '#ddd6c5';
+  ctx.strokeStyle = '#1f2937';
   ctx.lineWidth = 4;
   ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
   ctx.strokeRect(-w * 0.5, -h * 0.5, w, h);
 
-  // Top crimson banner
-  ctx.fillStyle = '#B91C1C';
+  // Crisp outer accent trim
+  ctx.strokeStyle = pal.roles.risk;
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(-w * 0.5 - 2, -h * 0.5 - 2, w + 4, h + 4);
+
+  // Top crimson/charcoal header banner
+  ctx.fillStyle = pal.colorblind ? '#1f2937' : '#b91c1c';
   ctx.fillRect(-w * 0.5, -h * 0.5, w, h * 0.24);
-  ctx.font = `bold 13px ${FONT_MONO}`;
+  ctx.fillStyle = '#1f2937';
+  ctx.fillRect(-w * 0.5, -h * 0.26, w, 2.5);
+  ctx.font = `bold 12px ${FONT_MONO}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#FFFFFF';
+  ctx.fillStyle = pal.colorblind ? pal.roles.gold : '#f3ede0';
   ctx.fillText('335-LINE DATE', 0, -h * 0.38);
 
   // Spiral binding rings across top
   for (let i = -3; i <= 3; i++) {
-    ctx.strokeStyle = '#334155';
+    ctx.strokeStyle = '#1f2937';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.arc(i * (w * 0.12), -h * 0.5, 6, Math.PI * 0.85, Math.PI * 2.15);
     ctx.stroke();
   }
 
-  // 7x5 day grid cells (with glowing day 29/31 leap bugs!)
+  // 7x5 day grid cells with razor-sharp charcoal ink & muted leap-bug highlights (day 29/31)
   const cols = 7;
   const rows = 5;
-  const padX = 10;
+  const padX = 9;
   const topY = -h * 0.22;
   const cw = (w - padX * 2) / cols;
   const ch = (h * 0.54) / rows;
+  ctx.font = `bold 8px ${FONT_MONO}`;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const day = r * cols + c + 1;
@@ -1835,44 +1843,46 @@ function drawBossCalendar(
       const cx = -w * 0.5 + padX + c * cw;
       const cy = topY + r * ch;
       const isBugDay = day === 29 || day === 31 || ((day + Math.floor(nowSec * 3)) % 11 === 0);
-      ctx.fillStyle = isBugDay ? '#FEE2E2' : '#E2E8F0';
-      ctx.strokeStyle = isBugDay ? '#EF4444' : '#94A3B8';
-      ctx.lineWidth = 1;
-      ctx.fillRect(cx + 1, cy + 1, cw - 2, ch - 2);
-      ctx.strokeRect(cx + 1, cy + 1, cw - 2, ch - 2);
-      ctx.font = `7px ${FONT_MONO}`;
-      ctx.fillStyle = isBugDay ? '#991B1B' : '#1E293B';
-      ctx.fillText(String(day), cx + cw * 0.5, cy + ch * 0.52);
+      ctx.fillStyle = isBugDay ? (pal.colorblind ? '#d8c5b4' : '#e4b8b4') : '#cfc7b4';
+      ctx.strokeStyle = isBugDay ? (pal.colorblind ? pal.roles.bug : '#991b1b') : '#1f2937';
+      ctx.lineWidth = isBugDay ? 1.4 : 1;
+      ctx.fillRect(cx + 0.8, cy + 0.8, cw - 1.6, ch - 1.6);
+      ctx.strokeRect(cx + 0.8, cy + 0.8, cw - 1.6, ch - 1.6);
+      ctx.fillStyle = isBugDay ? '#7f1d1d' : '#111827';
+      ctx.fillText(String(day), cx + cw * 0.5, cy + ch * 0.54);
     }
   }
 
-  // Orbiting flying leap-year tiles
+  // Orbiting flying leap-year tiles (parchment + dark ink so 29 stays sharp)
   for (let i = 0; i < 3; i++) {
     const a = nowSec * 2.2 + i * ((Math.PI * 2) / 3);
     ctx.save();
     ctx.translate(Math.cos(a) * (boss.radius + 30), Math.sin(a) * (boss.radius + 20));
     ctx.rotate(nowSec * 3 + i);
-    ctx.fillStyle = '#FEF3C7';
-    ctx.strokeStyle = pal.roles.bug;
-    ctx.lineWidth = 2;
+    ctx.fillStyle = '#ddd6c5';
+    ctx.strokeStyle = '#1f2937';
+    ctx.lineWidth = 2.6;
     ctx.fillRect(-10, -10, 20, 20);
     ctx.strokeRect(-10, -10, 20, 20);
-    ctx.fillStyle = '#991B1B';
+    ctx.strokeStyle = pal.roles.bug;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(-8, -8, 16, 16);
+    ctx.fillStyle = '#7f1d1d';
     ctx.font = `bold 9px ${FONT_MONO}`;
     ctx.fillText('29', 0, 1);
     ctx.restore();
   }
 
-  // Blinking golden <input type="date"> weakpoint badge at bottom!
+  // High-contrast blinking <input type="date"> weakpoint badge (zero pure-white blowout)
   if (boss.vulnToNativeDate) {
     const glow = Math.sin(nowSec * 10) > 0;
-    ctx.fillStyle = glow ? '#FEF08A' : '#1E293B';
-    ctx.strokeStyle = pal.roles.gold;
+    ctx.fillStyle = glow ? '#d97706' : '#1f2937';
+    ctx.strokeStyle = glow ? '#111827' : pal.roles.gold;
     ctx.lineWidth = 2.4;
-    ctx.fillRect(-w * 0.44, h * 0.34, w * 0.88, h * 0.14);
-    ctx.strokeRect(-w * 0.44, h * 0.34, w * 0.88, h * 0.14);
+    ctx.fillRect(-w * 0.45, h * 0.34, w * 0.9, h * 0.145);
+    ctx.strokeRect(-w * 0.45, h * 0.34, w * 0.9, h * 0.145);
     ctx.font = `bold 9px ${FONT_MONO}`;
-    ctx.fillStyle = glow ? '#18181B' : '#FEF08A';
+    ctx.fillStyle = glow ? '#111827' : '#fde68a';
     ctx.fillText('<input type="date">', 0, h * 0.415);
   }
 
@@ -2080,7 +2090,7 @@ export function drawPickup(
   ctx.translate(p.pos.x + mimicTwitch, p.pos.y + bob);
 
   if (p.kind === 'native_date') {
-    // Gleaming <input type="date"> HTML5 pill badge!
+    // Gleaming <input type="date"> HTML5 pill badge (parchment body keeps DATE razor-sharp!)
     const pulse = 1 + Math.sin(nowSec * 7) * 0.08;
     ctx.scale(pulse, pulse);
     ctx.strokeStyle = pal.roles.gold;
@@ -2089,19 +2099,21 @@ export function drawPickup(
     ctx.arc(0, 0, 22, 0, Math.PI * 2);
     ctx.stroke();
     ctx.fillStyle = '#090b10';
-    ctx.fillRect(-18, -12, 36, 24);
-    ctx.fillStyle = '#F8FAFC';
+    ctx.fillRect(-19, -13, 38, 26);
+    ctx.fillStyle = '#ddd6c5';
     ctx.strokeStyle = pal.roles.gold;
-    ctx.lineWidth = 2.4;
-    ctx.fillRect(-16, -10, 32, 20);
-    ctx.strokeRect(-16, -10, 32, 20);
-    ctx.fillStyle = '#EF4444';
-    ctx.fillRect(-16, -10, 32, 6);
+    ctx.lineWidth = 2.2;
+    ctx.fillRect(-17, -11, 34, 22);
+    ctx.strokeRect(-17, -11, 34, 22);
+    ctx.fillStyle = pal.colorblind ? '#1f2937' : '#b91c1c';
+    ctx.fillRect(-17, -11, 34, 6.5);
+    ctx.fillStyle = '#1f2937';
+    ctx.fillRect(-17, -4.5, 34, 1.5);
     ctx.font = `bold 8px ${FONT_MONO}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#18181B';
-    ctx.fillText('DATE', 0, 3);
+    ctx.fillStyle = '#111827';
+    ctx.fillText('DATE', 0, 3.5);
     ctx.restore();
     return;
   }
@@ -2114,7 +2126,7 @@ export function drawPickup(
       ctx.fillStyle = pal.roles.ponytail;
       drawDiamond(ctx, p.radius);
       ctx.fill();
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = '#e0f2fe';
       drawDiamond(ctx, p.radius * 0.45);
       ctx.fill();
       break;
@@ -2122,11 +2134,14 @@ export function drawPickup(
     case 'hp_coffee': {
       ctx.fillStyle = pal.haloColor;
       ctx.fillRect(-9, -10, 18, 20);
-      ctx.fillStyle = '#F8FAFC';
-      ctx.strokeStyle = pal.roles.emerald;
-      ctx.lineWidth = 2;
+      ctx.fillStyle = '#ddd6c5';
+      ctx.strokeStyle = '#1f2937';
+      ctx.lineWidth = 2.2;
       ctx.fillRect(-7, -8, 14, 16);
       ctx.strokeRect(-7, -8, 14, 16);
+      ctx.strokeStyle = pal.roles.emerald;
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(-6, -7, 12, 14);
       ctx.fillStyle = pal.roles.emerald;
       ctx.fillRect(-2, -5, 4, 10);
       ctx.fillRect(-5, -2, 10, 4);
@@ -2209,9 +2224,9 @@ export function drawPickup(
     }
   }
 
-  // Subtle mimic tell: peeking red eye-slit!
+  // Subtle mimic tell: peeking eye-slit (colorblind-safe role color)
   if (p.isMimic && Math.sin(nowSec * 9 + p.id) > 0.25) {
-    ctx.fillStyle = '#EF4444';
+    ctx.fillStyle = pal.roles.bug;
     ctx.fillRect(-4, -1, 2.5, 2.2);
     ctx.fillRect(1.5, -1, 2.5, 2.2);
   }

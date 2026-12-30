@@ -156,12 +156,28 @@ export function createDefaultMetaSave(): MetaSave {
   };
 }
 
+const LAB_NODE_MAP = new Map<string, LabNodeDef>();
+for (const node of LAB_NODES) LAB_NODE_MAP.set(node.id, node);
+
+function safeNonNeg(v: number, fallback = 0): number {
+  return Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
+function getSafeLabLevel(labLevels: Record<string, number>, nodeId: string): number {
+  const node = LAB_NODE_MAP.get(nodeId);
+  if (!node || !Object.hasOwn(labLevels, nodeId)) return 0;
+  const raw = labLevels[nodeId];
+  if (!Number.isFinite(raw)) return 0;
+  return Math.max(0, Math.min(node.maxLevel, Math.floor(raw)));
+}
+
 export function getLabNodeCost(node: LabNodeDef, currentLevel: number): number {
-  return node.baseCost + currentLevel * node.costStep;
+  const safeLvl = Math.max(0, Math.min(node.maxLevel, Number.isFinite(currentLevel) ? Math.floor(currentLevel) : 0));
+  return node.baseCost + safeLvl * node.costStep;
 }
 
 export function computeMetaBonuses(save: MetaSave): MetaBonuses {
-  const lv = (id: string) => Math.max(0, Math.floor(save.labLevels[id] ?? 0));
+  const lv = (id: string) => getSafeLabLevel(save.labLevels, id);
   return {
     maxHpBonusPct: lv('iron_hoodie') * 10,
     damageBonusPct: lv('terse_strike') * 8,
@@ -198,15 +214,16 @@ export function computeMetaHash(bonuses: MetaBonuses): string {
 }
 
 export function purchaseLabNode(save: MetaSave, nodeId: string): { ok: boolean; save: MetaSave } {
-  const node = LAB_NODES.find((n) => n.id === nodeId);
+  const node = LAB_NODE_MAP.get(nodeId);
   if (!node) return { ok: false, save };
-  const current = Math.max(0, Math.floor(save.labLevels[nodeId] ?? 0));
+  if (!Number.isFinite(save.commits) || save.commits < 0) return { ok: false, save };
+  const current = getSafeLabLevel(save.labLevels, nodeId);
   if (current >= node.maxLevel) return { ok: false, save };
-  if (node.requires && (save.labLevels[node.requires] ?? 0) < 1) {
+  if (node.requires && getSafeLabLevel(save.labLevels, node.requires) < 1) {
     return { ok: false, save };
   }
   const cost = getLabNodeCost(node, current);
-  if (save.commits < cost) return { ok: false, save };
+  if (!Number.isFinite(cost) || save.commits < cost) return { ok: false, save };
 
   const next: MetaSave = {
     ...save,
@@ -236,46 +253,50 @@ export function buildRunSummary(
   const reusePct = Math.min(
     99,
     Math.round(
-      ((state.stats.projectilesReused + state.stats.projectilesSnipped) /
-        Math.max(1, state.stats.projectilesFired + state.stats.projectilesSnipped)) *
+      ((safeNonNeg(state.stats.projectilesReused) + safeNonNeg(state.stats.projectilesSnipped)) /
+        Math.max(1, safeNonNeg(state.stats.projectilesFired) + safeNonNeg(state.stats.projectilesSnipped))) *
         100,
     ),
   );
+  const safeScore = Math.floor(safeNonNeg(state.score));
+  const safeCommitsEarned = Math.floor(safeNonNeg(state.commitsEarned));
+  const safeBossesKilled = Math.floor(safeNonNeg(state.stats.bossesKilled));
+  const safeCommitGainPct = safeNonNeg(state.metaBonuses.commitGainPct);
   const baseCommits = Math.max(
     4,
-    state.commitsEarned +
-      Math.floor(state.score / 2500) +
+    safeCommitsEarned +
+      Math.floor(safeScore / 2500) +
       (victory ? 25 : 0) +
-      state.stats.bossesKilled * 12,
+      safeBossesKilled * 12,
   );
-  const boostedCommits = Math.round(baseCommits * (1 + state.metaBonuses.commitGainPct / 100));
+  const boostedCommits = Math.round(baseCommits * (1 + safeCommitGainPct / 100));
 
   return {
     victory,
     mode: state.mode,
     seed: state.seed,
     dateKey: state.dateKey,
-    finalTick: state.tick,
-    elapsedSec: Math.round(state.elapsedSec * 10) / 10,
-    score: state.score,
-    wave: state.wave,
-    sprintNumber: state.sprintNumber,
-    maxCombo: state.maxCombo,
+    finalTick: Math.floor(safeNonNeg(state.tick)),
+    elapsedSec: Math.round(safeNonNeg(state.elapsedSec) * 10) / 10,
+    score: safeScore,
+    wave: Math.max(1, Math.floor(safeNonNeg(state.wave, 1))),
+    sprintNumber: Math.floor(safeNonNeg(state.sprintNumber)),
+    maxCombo: Math.floor(safeNonNeg(state.maxCombo)),
     comboRank: state.comboRank,
-    quotaBurned: Math.round(state.quotaBurned),
-    quotaTarget: state.quotaTarget,
-    commitsEarned: boostedCommits,
-    enemiesKilled: state.stats.enemiesKilled,
-    enemiesErased: state.stats.enemiesErased,
-    enemiesCompressed: state.stats.enemiesCompressed,
-    bossesKilled: state.stats.bossesKilled,
-    linesDeleted: state.stats.linesDeleted,
-    bloatDeletedPct: Math.min(100, Math.max(0, state.stats.bloatDeletedPct)),
+    quotaBurned: Math.round(safeNonNeg(state.quotaBurned)),
+    quotaTarget: Math.max(1, Math.round(safeNonNeg(state.quotaTarget, 1))),
+    commitsEarned: Math.max(0, Number.isFinite(boostedCommits) ? boostedCommits : 0),
+    enemiesKilled: Math.floor(safeNonNeg(state.stats.enemiesKilled)),
+    enemiesErased: Math.floor(safeNonNeg(state.stats.enemiesErased)),
+    enemiesCompressed: Math.floor(safeNonNeg(state.stats.enemiesCompressed)),
+    bossesKilled: safeBossesKilled,
+    linesDeleted: Math.floor(safeNonNeg(state.stats.linesDeleted)),
+    bloatDeletedPct: Math.min(100, Math.max(0, safeNonNeg(state.stats.bloatDeletedPct))),
     reusePct,
-    coreUptimePct: Math.round(state.core.uptimePct * 10) / 10,
-    debtResolved: state.stats.debtResolved,
-    debtRotTriggered: state.stats.debtRotTriggered,
-    achievementsUnlocked: [...state.unlockedAchievementsThisRun],
+    coreUptimePct: Math.round(Math.min(100, safeNonNeg(state.core.uptimePct)) * 10) / 10,
+    debtResolved: Math.floor(safeNonNeg(state.stats.debtResolved)),
+    debtRotTriggered: Math.floor(safeNonNeg(state.stats.debtRotTriggered)),
+    achievementsUnlocked: [...new Set(state.unlockedAchievementsThisRun)],
     finalHash: hashGameState(state),
     voiceMode: state.voiceMode,
     heroEnd: state.activeHero,
@@ -285,22 +306,41 @@ export function buildRunSummary(
 }
 
 export function recordRunResult(save: MetaSave, summary: RunSummary): MetaSave {
-  const newAch = summary.achievementsUnlocked.filter((id) => !save.achievements.includes(id));
-  let achCommitBonus = 0;
-  for (const id of newAch) {
-    achCommitBonus += getAchievementDef(id)?.commitReward ?? 0;
+  const seenAch = new Set<string>(save.achievements);
+  const newAch: string[] = [];
+  if (Array.isArray(summary.achievementsUnlocked)) {
+    for (const id of summary.achievementsUnlocked) {
+      if (typeof id !== 'string' || seenAch.has(id)) continue;
+      if (!getAchievementDef(id)) continue;
+      seenAch.add(id);
+      newAch.push(id);
+    }
   }
 
-  const totalCommitsGained = Math.max(0, summary.commitsEarned + achCommitBonus);
+  let achCommitBonus = 0;
+  for (const id of newAch) {
+    achCommitBonus += safeNonNeg(getAchievementDef(id)?.commitReward ?? 0);
+  }
+
+  const safeCommits = safeNonNeg(save.commits);
+  const safeTotalCommits = safeNonNeg(save.totalCommitsEarned);
+  const safeEarned = Math.floor(safeNonNeg(summary.commitsEarned));
+  const safeScore = Math.floor(safeNonNeg(summary.score));
+  const safeWave = Math.max(1, Math.floor(safeNonNeg(summary.wave, 1)));
+  const safeLinesDeleted = Math.floor(safeNonNeg(summary.linesDeleted));
+  const safeEnemiesKilled = Math.floor(safeNonNeg(summary.enemiesKilled));
+  const safePrevBest = Math.floor(safeNonNeg(save.bestScore));
+  const totalCommitsGained = Math.max(0, safeEarned + achCommitBonus);
+
   const entry: LeaderboardEntry = {
     id: `${summary.playedAtUtc}-${summary.finalHash}`,
-    score: summary.score,
-    wave: summary.wave,
+    score: safeScore,
+    wave: safeWave,
     mode: summary.mode,
     seed: summary.seed,
     dateKey: summary.dateKey,
     victory: summary.victory,
-    linesDeleted: summary.linesDeleted,
+    linesDeleted: safeLinesDeleted,
     finalHash: summary.finalHash,
     playedAtUtc: summary.playedAtUtc,
     voiceMode: summary.voiceMode,
@@ -313,12 +353,12 @@ export function recordRunResult(save: MetaSave, summary: RunSummary): MetaSave {
 
   const dailyBest = { ...save.dailyBest };
   if (summary.dateKey) {
-    const prev = dailyBest[summary.dateKey];
-    if (!prev || summary.score > prev.score) {
+    const prev = Object.hasOwn(dailyBest, summary.dateKey) ? dailyBest[summary.dateKey] : undefined;
+    if (!prev || safeScore > safeNonNeg(prev.score)) {
       dailyBest[summary.dateKey] = {
-        score: summary.score,
+        score: safeScore,
         hash: summary.finalHash,
-        wave: summary.wave,
+        wave: safeWave,
         victory: summary.victory,
       };
     }
@@ -327,26 +367,26 @@ export function recordRunResult(save: MetaSave, summary: RunSummary): MetaSave {
   const megacaveUnlocked =
     save.megacaveUnlocked ||
     (summary.victory && summary.mode === 'standard') ||
-    summary.score >= 50_000;
+    safeScore >= 50_000;
 
   return {
     ...save,
-    commits: save.commits + totalCommitsGained,
-    totalCommitsEarned: save.totalCommitsEarned + totalCommitsGained,
+    commits: safeCommits + totalCommitsGained,
+    totalCommitsEarned: safeTotalCommits + totalCommitsGained,
     achievements: [...save.achievements, ...newAch],
     leaderboard,
     dailyBest,
     megacaveUnlocked,
     lastReplay: summary.replay ?? save.lastReplay,
-    totalRuns: save.totalRuns + 1,
-    totalWins: save.totalWins + (summary.victory ? 1 : 0),
-    totalKills: save.totalKills + summary.enemiesKilled,
-    bestScore: Math.max(save.bestScore, summary.score),
+    totalRuns: Math.floor(safeNonNeg(save.totalRuns)) + 1,
+    totalWins: Math.floor(safeNonNeg(save.totalWins)) + (summary.victory ? 1 : 0),
+    totalKills: Math.floor(safeNonNeg(save.totalKills)) + safeEnemiesKilled,
+    bestScore: Math.max(safePrevBest, safeScore),
   };
 }
 
 function asciiBar(pct: number, width = 10): string {
-  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  const clamped = Math.max(0, Math.min(100, Math.round(safeNonNeg(pct))));
   const filled = Math.round((clamped / 100) * width);
   return '█'.repeat(filled) + '·'.repeat(Math.max(0, width - filled));
 }
@@ -360,8 +400,10 @@ export function formatAsciiGainReport(
   lang: Lang = 'en',
   voice: VoiceMode = 'caveman',
 ): string {
-  const quotaPct = Math.min(100, Math.round((summary.quotaBurned / Math.max(1, summary.quotaTarget)) * 100));
-  const bloatLeft = Math.max(0, 100 - summary.bloatDeletedPct);
+  const quotaPct = Math.min(100, Math.round((safeNonNeg(summary.quotaBurned) / Math.max(1, safeNonNeg(summary.quotaTarget, 1))) * 100));
+  const bloatPct = Math.min(100, Math.max(0, Math.round(safeNonNeg(summary.bloatDeletedPct))));
+  const bloatLeft = Math.max(0, 100 - bloatPct);
+  const safeScore = Math.floor(safeNonNeg(summary.score));
   const header =
     lang === 'vi'
       ? `SHIP OR ROT · /ponytail-gain (thống kê arcade · ${voice})`
@@ -369,15 +411,15 @@ export function formatAsciiGainReport(
   const lines = [
     header,
     '─────────────────────────────────────────────',
-    `${lang === 'vi' ? 'Bloat đã xóa   ' : 'Bloat Deleted  '} ${asciiBar(summary.bloatDeletedPct)}  ${String(summary.bloatDeletedPct).padStart(3)}%`,
+    `${lang === 'vi' ? 'Bloat đã xóa   ' : 'Bloat Deleted  '} ${asciiBar(bloatPct)}  ${String(bloatPct).padStart(3)}%`,
     `${lang === 'vi' ? 'Bloat còn lại  ' : 'Bloat Left     '} ${asciiBar(bloatLeft)}  ${String(bloatLeft).padStart(3)}%`,
     `${lang === 'vi' ? 'Quota đã đốt   ' : 'Quota Burned   '} ${asciiBar(quotaPct)}  ${String(quotaPct).padStart(3)}%`,
-    `${lang === 'vi' ? 'Tái dùng đạn   ' : 'Shot Reuse     '} ${asciiBar(summary.reusePct)}  ${String(summary.reusePct).padStart(3)}%`,
-    `${lang === 'vi' ? 'Uptime Core    ' : 'Core Uptime    '} ${asciiBar(summary.coreUptimePct)}  ${String(Math.round(summary.coreUptimePct)).padStart(3)}%`,
+    `${lang === 'vi' ? 'Tái dùng đạn   ' : 'Shot Reuse     '} ${asciiBar(summary.reusePct)}  ${String(Math.round(safeNonNeg(summary.reusePct))).padStart(3)}%`,
+    `${lang === 'vi' ? 'Uptime Core    ' : 'Core Uptime    '} ${asciiBar(summary.coreUptimePct)}  ${String(Math.round(safeNonNeg(summary.coreUptimePct))).padStart(3)}%`,
     '─────────────────────────────────────────────',
-    `Score: ${summary.score.toLocaleString()}   Rank: ${summary.comboRank}   Commits: +${summary.commitsEarned}`,
-    `Kills: ${summary.enemiesKilled}  Erased: ${summary.enemiesErased}  Compressed: ${summary.enemiesCompressed}  Bosses: ${summary.bossesKilled}`,
-    `Lines Deleted: ${summary.linesDeleted}   Hash: ${summary.finalHash}`,
+    `Score: ${safeScore.toLocaleString('en-US')}   Rank: ${summary.comboRank}   Commits: +${Math.floor(safeNonNeg(summary.commitsEarned))}`,
+    `Kills: ${Math.floor(safeNonNeg(summary.enemiesKilled))}  Erased: ${Math.floor(safeNonNeg(summary.enemiesErased))}  Compressed: ${Math.floor(safeNonNeg(summary.enemiesCompressed))}  Bosses: ${Math.floor(safeNonNeg(summary.bossesKilled))}`,
+    `Lines Deleted: ${Math.floor(safeNonNeg(summary.linesDeleted))}   Hash: ${summary.finalHash}`,
   ];
   return lines.join('\n');
 }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   applyCompression,
   applyDamageToBoss,
+  applyDamageToCore,
   applyDamageToEnemy,
   applyDamageToHero,
   applyUpgradeCard,
@@ -11,23 +12,36 @@ import {
   resolveDebtLedger,
   spawnBoss,
   spawnEnemy,
+  spawnHazard,
+  spawnPickup,
   spawnProjectile,
   triggerDuoUlt,
   updateCavecrewDrones,
   updateCoreSockets,
   updateDebtLedger,
+  updateHazards,
+  updatePickups,
 } from '../../src/core/combat';
 import {
   ARENA_HALF_H,
   ARENA_HALF_W,
   FIXED_DT,
+  HERO_SWAP_COOLDOWN,
   LINTED_DURATION_SEC,
   MAX_LEADERBOARD_ENTRIES,
+  MAX_PROJECTILES,
   STARS_ACHIEVEMENT_SCORE,
 } from '../../src/core/constants';
 import { ACHIEVEMENT_DEFS } from '../../src/core/content/achievements';
 import { BARK_KEYS, UI_KEYS, getBark, t } from '../../src/core/content/barks';
-import { BIOME_DEFS, ENDLESS_MUTATORS, MODE_DEFS, WAVE_SCHEDULES } from '../../src/core/content/biomes';
+import {
+  BIOME_DEFS,
+  ENDLESS_MUTATORS,
+  MODE_DEFS,
+  WAVE_SCHEDULES,
+  getBiomeForWave,
+  getWaveSchedule,
+} from '../../src/core/content/biomes';
 import { BOSS_DEFS, BOSS_KINDS, ENEMY_DEFS, ENEMY_KINDS } from '../../src/core/content/enemies';
 import { HERO_DEFS, MEGACAVE_RUNES } from '../../src/core/content/heroes';
 import {
@@ -62,7 +76,7 @@ import {
 } from '../../src/core/simulation';
 import type { DebugJumpStringTarget } from '../../src/core/simulation';
 import { buildHudSnapshot } from '../../src/core/snapshot';
-import type { HeroId, InputFrame, Lang, VoiceMode } from '../../src/core/types';
+import type { BarkKey, HeroId, InputFrame, Lang, VoiceMode } from '../../src/core/types';
 
 function makeState(seed = 1337, mode: 'standard' | 'endless' | 'boss_rush' | 'ponytail_ultra' = 'standard') {
   const save = createDefaultMetaSave();
@@ -548,5 +562,404 @@ describe('meta-progression, replay RLE & debugJumpTo', () => {
     expect(sObj.biome).toBe('node_modules_abyss');
     debugJumpTo(sObj, { kind: 'native_date_pickup' });
     expect(sObj.pickups.some((p) => p.kind === 'native_date')).toBe(true);
+  });
+});
+
+describe('M3 core regressions & adversarial invariants', () => {
+  it('enforces swap cooldown against spam while preserving 120ms input buffer and death auto-swap', () => {
+    const state = makeState(301);
+    const rng = new SeededRng(state.rngState);
+    const events: ReturnType<typeof step> = [];
+    for (let i = 0; i < 600; i++) {
+      step(state, { ...idleInput(state.tick), swap: true }, FIXED_DT);
+    }
+    expect(state.stats.swapsPerformed).toBeGreaterThanOrEqual(20);
+    expect(state.stats.swapsPerformed).toBeLessThanOrEqual(Math.ceil(10 / HERO_SWAP_COOLDOWN) + 1);
+
+    // 120ms buffer: tap swap once while swapCooldown has 0.08s remaining -> fires once cooldown expires
+    const bufState = makeState(302);
+    bufState.swapCooldown = 0.08;
+    step(bufState, { ...idleInput(0), swap: true }, FIXED_DT);
+    expect(bufState.stats.swapsPerformed).toBe(0);
+    for (let i = 0; i < 8; i++) {
+      step(bufState, idleInput(bufState.tick), FIXED_DT);
+    }
+    expect(bufState.stats.swapsPerformed).toBe(1);
+
+    // Death auto-swap bypasses active swapCooldown
+    bufState.swapCooldown = HERO_SWAP_COOLDOWN;
+    const active = bufState.heroes[bufState.activeHero];
+    applyDamageToHero(bufState, active, active.hp + 50, { x: 0, y: 0 }, rng, events, true, true);
+    expect(active.alive).toBe(false);
+    expect(bufState.activeHero).not.toBe(active.id);
+    expect(bufState.stats.swapsPerformed).toBe(2);
+  });
+
+  it('ponytail_ultra one-hit hazard kills Ponytail in one hit without deferring to debt ledger', () => {
+    const state = makeState(303, 'ponytail_ultra');
+    const rng = new SeededRng(state.rngState);
+    const events: ReturnType<typeof step> = [];
+    const pony = state.heroes.ponytail;
+    applyDamageToHero(state, pony, 10, { x: 0, y: 0 }, rng, events, false);
+    expect(pony.hp).toBe(0);
+    expect(pony.alive).toBe(false);
+    expect(state.debt.entries.length).toBe(0);
+    expect(state.debt.pendingDamage).toBe(0);
+  });
+
+  it('simultaneous debt expiries apply cumulative honest damage and defer during Duo Ult', () => {
+    const state = makeState(304);
+    const rng = new SeededRng(state.rngState);
+    const events: ReturnType<typeof step> = [];
+    const totalStartHp = state.heroes.ponytail.hp + state.heroes.caveman.hp;
+
+    for (let i = 0; i < 12; i++) {
+      state.debt.entries.push({
+        id: 100 + i,
+        amount: 10,
+        remainingSec: 0.01,
+        maxSec: 6.5,
+        pos: { x: 0, y: 0 },
+        resolved: false,
+        noTrigger: false,
+      });
+    }
+
+    // While Duo Ult is active, expiry is deferred with zero false rot damage
+    state.duoUltPhase = 1;
+    updateDebtLedger(state, FIXED_DT, rng, events);
+    expect(state.debt.entries.length).toBe(12);
+    expect(state.debt.rotDamageTaken).toBe(0);
+    expect(state.debt.noTriggerCount).toBe(0);
+
+    // Once Ult finishes, all 12 expire on one tick dealing 12 * 12 = 144 total real damage (120 Ponytail + 24 Caveman)
+    state.duoUltPhase = 0;
+    updateDebtLedger(state, FIXED_DT, rng, events);
+    const totalEndHp = state.heroes.ponytail.hp + state.heroes.caveman.hp;
+    expect(state.debt.entries.length).toBe(0);
+    expect(state.debt.noTriggerCount).toBe(12);
+    expect(state.debt.rotDamageTaken).toBe(144);
+    expect(totalStartHp - totalEndHp).toBe(144);
+  });
+
+  it('recordRunResult deduplicates/validates achievements and guards NaN/negative commits & clamped lab levels', () => {
+    const state = makeState(305);
+    const baseSave = createDefaultMetaSave();
+    const sum = buildRunSummary(state, false, '2026-12-30T04:30:00Z');
+    sum.commitsEarned = 100;
+    sum.achievementsUnlocked = ['351k_stars', '351k_stars', '351k_stars', 'unknown_fake_id'];
+
+    const after = recordRunResult(baseSave, sum);
+    expect(after.achievements).toEqual(['351k_stars']);
+    expect(after.commits).toBe(160); // 100 base + 60 single reward
+
+    // NaN/Infinity/negative commits blocked in purchaseLabNode and recordRunResult
+    expect(purchaseLabNode({ ...baseSave, commits: Number.NaN }, 'sharp_eyes').ok).toBe(false);
+    expect(purchaseLabNode({ ...baseSave, commits: -50 }, 'sharp_eyes').ok).toBe(false);
+    expect(purchaseLabNode({ ...baseSave, commits: Number.POSITIVE_INFINITY }, 'sharp_eyes').ok).toBe(false);
+    const nanAfter = recordRunResult(
+      { ...baseSave, commits: Number.NaN, bestScore: Number.NaN },
+      { ...sum, commitsEarned: Number.NaN, score: Number.NaN, achievementsUnlocked: [] },
+    );
+    expect(nanAfter.commits).toBe(0);
+    expect(nanAfter.bestScore).toBe(0);
+    expect(Number.isFinite(nanAfter.totalCommitsEarned)).toBe(true);
+
+    // computeMetaBonuses clamps labLevels to [0, maxLevel] and ignores non-finite values
+    const bonuses = computeMetaBonuses({
+      ...baseSave,
+      labLevels: {
+        iron_hoodie: 999999,
+        terse_strike: Number.NaN,
+        fast_git: Number.POSITIVE_INFINITY,
+        sharp_eyes: -4,
+      },
+    });
+    expect(bonuses.maxHpBonusPct).toBe(50); // maxLevel 5 * 10
+    expect(bonuses.damageBonusPct).toBe(0);
+    expect(bonuses.moveSpeedPct).toBe(0);
+    expect(bonuses.critChanceBonus).toBe(0);
+  });
+
+  it('rejects fractional draftPick safely and handles __proto__/NaN in barks and waves', () => {
+    const state = makeState(306);
+    debugJumpTo(state, 'draft');
+    for (const bad of [1.5, -1, 4, Number.NaN, 0]) {
+      expect(() => step(state, { ...idleInput(state.tick), draftPick: bad as 0 | 1 | 2 | 3 }, FIXED_DT)).not.toThrow();
+      expect(state.phase).toBe('draft');
+    }
+    step(state, { ...idleInput(state.tick), draftPick: 2 }, FIXED_DT);
+    expect(state.phase).toBe('playing');
+
+    expect(() => t('__proto__', 'en', 'caveman')).not.toThrow();
+    expect(() => t('constructor', 'vi', 'normal')).not.toThrow();
+    expect(() => getBark('__proto__' as BarkKey, 'ponytail', 'en', 'caveman', 0)).not.toThrow();
+    expect(getBark('start', 'ponytail', 'en', 'caveman', Number.NaN).length).toBeGreaterThan(0);
+    expect(getBark('level_up', 'ponytail', 'vi', 'megacave')).not.toContain('第三階');
+    expect(getBark('low_hp', 'caveman', 'en', 'megacave')).not.toContain('十二');
+
+    expect(getWaveSchedule(Number.NaN, 'standard').wave).toBe(1);
+    expect(getWaveSchedule(Number.NaN, 'boss_rush').boss).toBe('bloat_hydra');
+    expect(getBiomeForWave(Number.NaN)).toBe('legacy_monolith');
+  });
+
+  it('sanitizes non-finite and negative damage across enemy, boss, hero, and core pipelines', () => {
+    const state = makeState(307);
+    const rng = new SeededRng(state.rngState);
+    const events: ReturnType<typeof step> = [];
+    const enemy = spawnEnemy(state, 'token_leech', { x: 240, y: 0 }, rng, events, { force: true })!;
+    const boss = spawnBoss(state, 'bloat_hydra', rng, events);
+    boss.invulnTimer = 0;
+
+    const eHp = enemy.hp;
+    const bHp = boss.hp;
+    const hHp = state.heroes.ponytail.hp;
+    const cHp = state.core.hp;
+
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -50, 0]) {
+      expect(applyDamageToEnemy(state, enemy, bad, { owner: 'player', colorRole: 'ponytail' }, rng, events)).toBe(false);
+      expect(applyDamageToBoss(state, boss, bad, { owner: 'player', colorRole: 'ponytail' }, rng, events)).toBe(false);
+      expect(applyDamageToHero(state, state.heroes.ponytail, bad, { x: Number.NaN, y: Number.POSITIVE_INFINITY }, rng, events)).toBe(0);
+      applyDamageToCore(state, bad, rng, events);
+    }
+
+    expect(enemy.hp).toBe(eHp);
+    expect(boss.hp).toBe(bHp);
+    expect(state.heroes.ponytail.hp).toBe(hHp);
+    expect(state.core.hp).toBe(cHp);
+    expect(Number.isFinite(state.stats.damageDealt)).toBe(true);
+    expect(Number.isFinite(state.stats.damageTaken)).toBe(true);
+  });
+
+  it('native_date defeats calendar_335 even during spawn invuln, behind mobs, and at MAX_PROJECTILES', () => {
+    const state = makeState(308);
+    const rng = new SeededRng(state.rngState);
+    const events: ReturnType<typeof step> = [];
+    const boss = spawnBoss(state, 'calendar_335', rng, events);
+    boss.invulnTimer = 0.6;
+    state.pickups = [];
+
+    // Fill projectile cap and place 10 enemies between hero and boss
+    for (let i = 0; i < MAX_PROJECTILES; i++) {
+      spawnProjectile(state, {
+        owner: 'player',
+        kind: 'one_liner',
+        pos: { x: -600, y: -300 },
+        vel: { x: 0, y: 0 },
+        radius: 4,
+        damage: 1,
+        life: 5,
+        colorRole: 'ponytail',
+      });
+    }
+    expect(state.projectiles.length).toBe(MAX_PROJECTILES);
+    for (let i = 0; i < 10; i++) {
+      spawnEnemy(state, 'boilerplate_golem', { x: 100, y: -i * 15 }, rng, events, { force: true });
+    }
+
+    const hero = state.heroes[state.activeHero];
+    spawnPickup(state, 'native_date', { x: hero.pos.x, y: hero.pos.y }, 1, { life: 10 });
+    updatePickups(state, FIXED_DT, rng, events);
+
+    expect(boss.defeated).toBe(true);
+    expect(state.stats.nativeDateOneShot).toBe(true);
+  });
+
+  it('exit_orb falls back to direct damage on Singularity when MAX_PROJECTILES is full', () => {
+    const state = makeState(309);
+    const rng = new SeededRng(state.rngState);
+    const events: ReturnType<typeof step> = [];
+    const boss = spawnBoss(state, 'infinite_loop_singularity', rng, events);
+    boss.invulnTimer = 0;
+    const beforeHp = boss.hp;
+
+    for (let i = 0; i < MAX_PROJECTILES; i++) {
+      spawnProjectile(state, {
+        owner: 'player',
+        kind: 'one_liner',
+        pos: { x: -600, y: -300 },
+        vel: { x: 0, y: 0 },
+        radius: 4,
+        damage: 1,
+        life: 5,
+        colorRole: 'ponytail',
+      });
+    }
+    const hero = state.heroes[state.activeHero];
+    spawnPickup(state, 'exit_orb', { x: hero.pos.x, y: hero.pos.y }, 1, { life: 10 });
+    updatePickups(state, FIXED_DT, rng, events);
+    expect(boss.hp).toBeLessThan(beforeHp);
+  });
+
+  it('quantizes unquantized live inputs for bit-exact replay parity, rejects empty metaHash, supports Megacave replays, and tightens RLE decode', () => {
+    const bonuses = computeMetaBonuses(createDefaultMetaSave());
+    const state = createInitialState({ seed: 40404, mode: 'standard', metaBonuses: bonuses });
+    const inputs: InputFrame[] = [];
+    for (let i = 0; i < 180; i++) {
+      const f: InputFrame = {
+        tick: i,
+        moveX: Math.SQRT1_2 * (i % 2 === 0 ? 1 : -1),
+        moveY: -Math.SQRT1_2,
+        aimX: 123.4567 + i * 0.37,
+        aimY: -78.9123 - i * 0.19,
+        fire: i % 3 === 0,
+        altSkill: false,
+        swap: false,
+        dash: i === 60,
+        ult: false,
+        draftPick: 0,
+        autoFire: true,
+      };
+      inputs.push(f);
+      step(state, f, FIXED_DT);
+    }
+
+    const replay = {
+      version: 1,
+      seed: 40404,
+      mode: 'standard' as const,
+      metaHash: computeMetaHash(bonuses),
+      rleInputs: encodeReplayRLE(inputs),
+      finalTick: state.tick,
+      finalScore: state.score,
+      finalHash: hashGameState(state),
+    };
+    expect(verifyReplay(replay, bonuses).valid).toBe(true);
+    expect(verifyReplay({ ...replay, metaHash: '' }, bonuses).valid).toBe(false);
+    expect(verifyReplay({ ...replay, metaHash: undefined as unknown as string }, bonuses).valid).toBe(false);
+    expect(verifyReplay({ ...replay, metaHash: 'invalid' }, bonuses).valid).toBe(false);
+
+    // Megacave + mutators replay round-trip
+    const megaState = createInitialState({
+      seed: 50505,
+      mode: 'custom',
+      heroStart: 'megacave',
+      customModifiers: { megacaveMode: true },
+      mutators: ['o_n2_surge'],
+      metaBonuses: bonuses,
+    });
+    const megaInputs: InputFrame[] = [];
+    for (let i = 0; i < 120; i++) {
+      const inp = computeBotInput(megaState, 'balanced');
+      megaInputs.push(inp);
+      step(megaState, inp, FIXED_DT);
+    }
+    const megaReplay = {
+      version: 1,
+      seed: 50505,
+      mode: 'custom' as const,
+      heroStart: 'megacave' as const,
+      megacaveMode: true,
+      mutators: ['o_n2_surge'] as const,
+      metaHash: computeMetaHash(bonuses),
+      rleInputs: encodeReplayRLE(megaInputs),
+      finalTick: megaState.tick,
+      finalScore: megaState.score,
+      finalHash: hashGameState(megaState),
+    };
+    expect(verifyReplay({ ...megaReplay, mutators: [...megaReplay.mutators] }, bonuses).valid).toBe(true);
+
+    // Strict RLE decode rejects lenient junk
+    for (const badRle of [
+      ',,,,,',
+      '0x10*0,0,0,0,0,0',
+      ' 1*0,0,0,0,0,0',
+      '1*0,0,1e308,-1e308,0,0',
+      '1*0,0,0,0,0,0;;0,0,0,0,0,0',
+    ]) {
+      expect(decodeReplayRLE(badRle), `should reject ${badRle}`).toEqual([]);
+    }
+  });
+
+  it('one_line_works requires charged Ponytail kill and evo_review_swarm chains non-bug reviewed enemies', () => {
+    const state = makeState(310);
+    const rng = new SeededRng(state.rngState);
+    const events: ReturnType<typeof step> = [];
+    const boss = spawnBoss(state, 'bloat_hydra', rng, events);
+    boss.invulnTimer = 0;
+    state.heroes.ponytail.chargeReady = true;
+
+    applyDamageToBoss(state, boss, 99999, { owner: 'player', heroSource: 'caveman', colorRole: 'caveman' }, rng, events);
+    expect(evaluateAchievements(state, createDefaultMetaSave())).not.toContain('one_line_works');
+
+    const boss2 = spawnBoss(state, 'calendar_335', rng, events);
+    boss2.invulnTimer = 0;
+    applyDamageToBoss(
+      state,
+      boss2,
+      99999,
+      { owner: 'player', heroSource: 'ponytail', colorRole: 'ponytail', isOneLinerCharged: true },
+      rng,
+      events,
+    );
+    expect(evaluateAchievements(state, createDefaultMetaSave())).toContain('one_line_works');
+
+    // evo_review_swarm triggers chain on non-bug ('risk') sigil
+    const chainState = makeState(311);
+    const chainRng = new SeededRng(chainState.rngState);
+    const chainEvents: ReturnType<typeof step> = [];
+    chainState.acquiredEvolutions.push('evo_review_swarm');
+    const root = spawnEnemy(chainState, 'token_leech', { x: 260, y: 0 }, chainRng, chainEvents, { force: true })!;
+    spawnEnemy(chainState, 'token_leech', { x: 290, y: 0 }, chainRng, chainEvents, { force: true });
+    root.sigil = 'risk';
+    applyDamageToEnemy(chainState, root, 9999, { owner: 'player', colorRole: 'ponytail' }, chainRng, chainEvents);
+    expect(chainEvents.some((ev) => ev.type === 'REVIEW_CHAIN')).toBe(true);
+  });
+
+  it('fixes evo_ci_bonfire copy drift, duplicate Coffee IV fallback, dailySeed surrogates, o_n2_wave cap, Leviathan lasers, and Singularity burst fake victory', () => {
+    expect(getUpgradeById('evo_ci_bonfire')?.statSummary).toContain('1.4x');
+
+    const maxedState = makeState(312);
+    for (const u of ALL_UPGRADES) maxedState.acquiredUpgrades[u.id] = u.maxLevel;
+    for (const evo of ALL_EVOLUTIONS) maxedState.acquiredEvolutions.push(evo.id);
+    const draft = rollDraftCards(maxedState, new SeededRng(1), 3);
+    expect(new Set(draft.map((c) => c.id)).size).toBe(draft.length);
+
+    expect(dailySeed('123456789🔥')).not.toBe(dailySeed('123456789💩'));
+
+    const hzState = makeState(313);
+    const hzRng = new SeededRng(hzState.rngState);
+    const hzEvents: ReturnType<typeof step> = [];
+    spawnHazard(hzState, {
+      kind: 'o_n2_wave',
+      owner: 'enemy',
+      pos: { x: 0, y: 0 },
+      radius: 40,
+      damage: 5,
+      life: 15,
+      tickInterval: 0.25,
+      colorRole: 'crimson',
+    });
+    for (let i = 0; i < 600; i++) updateHazards(hzState, FIXED_DT, hzRng, hzEvents);
+    expect(hzState.hazards[0]?.radius ?? 0).toBeLessThanOrEqual(480);
+
+    // Leviathan defeat clears coupling_laser hazards immediately
+    const levBoss = spawnBoss(hzState, 'spaghetti_leviathan', hzRng, hzEvents);
+    levBoss.invulnTimer = 0;
+    spawnHazard(hzState, {
+      kind: 'coupling_laser',
+      owner: 'boss',
+      pos: { x: 0, y: -150 },
+      endPos: { x: 100, y: 100 },
+      radius: 20,
+      width: 12,
+      damage: 15,
+      life: 5,
+      colorRole: 'question',
+    });
+    applyDamageToBoss(hzState, levBoss, 99999, { owner: 'player', colorRole: 'ponytail' }, hzRng, hzEvents);
+    expect(hzState.hazards.some((h) => h.kind === 'coupling_laser')).toBe(false);
+
+    // Singularity 85% burst hit triggers Phase 3 fake victory directly without skipping
+    const singState = makeState(314);
+    const singRng = new SeededRng(singState.rngState);
+    const singEvents: ReturnType<typeof step> = [];
+    const sing = spawnBoss(singState, 'infinite_loop_singularity', singRng, singEvents);
+    sing.invulnTimer = 0;
+    sing.shieldHp = 0;
+    applyDamageToBoss(singState, sing, sing.maxHp * 0.85, { owner: 'player', colorRole: 'ponytail' }, singRng, singEvents);
+    expect(sing.phase).toBe(3);
+    expect(sing.fakeVictoryTriggered).toBe(true);
+    expect(singEvents.some((ev) => ev.type === 'FAKE_VICTORY' && ev.active)).toBe(true);
   });
 });

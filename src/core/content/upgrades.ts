@@ -473,7 +473,7 @@ export const ALL_EVOLUTIONS: readonly UpgradeCard[] = [
     maxLevel: 1,
     prereqs: ['mod_test_summary', 'mod_first_error'],
     tag: 'DUO EVO',
-    statSummary: 'Core turrets fire 2x on pass',
+    statSummary: 'Core turrets fire 1.4x on pass',
   },
   {
     id: 'evo_review_swarm',
@@ -581,10 +581,10 @@ export function rollDraftCards(state: GameState, rng: SeededRng, count = 3): Upg
     pushCard(candidate);
   }
 
-  // Fallback if everything maxed: offer Coffee IV clones so draft is never empty.
+  // shortcut: single Coffee IV fallback card when all upgrades maxed; add endless prestige cards if drafts ever feel stale past wave 30
   const fallback = ALL_UPGRADES.find((c) => c.id === 'stat_coffee_iv')!;
   if (picks.length < count) {
-    picks.push({ ...fallback, currentLevel: state.acquiredUpgrades[fallback.id] ?? 0 });
+    pushCard(fallback);
   }
   let extraIdx = 0;
   while (picks.length < count) {

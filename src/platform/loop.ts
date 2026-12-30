@@ -7,7 +7,7 @@
 import { MAX_FRAME_DT } from '../core/constants';
 
 const MIN_SPEED_SCALE = 0.1;
-const MAX_SPEED_SCALE = 2.0;
+const MAX_SPEED_SCALE = 4.0;
 const MAX_ACCUM_STEPS = 6;
 const FPS_WINDOW_SIZE = 30;
 
@@ -23,6 +23,8 @@ export class FixedLoop {
   private rafId: number | null = null;
   private lastTimeMs: number | null = null;
   private accumulator = 0;
+  private lastError: unknown = null;
+  private loggedErrorKey: string | null = null;
 
   private readonly frameTimes: number[] = [];
   private fpsEstimate = 60;
@@ -102,6 +104,19 @@ export class FixedLoop {
     this.speedScale = Math.min(MAX_SPEED_SCALE, Math.max(MIN_SPEED_SCALE, s));
   }
 
+  getSpeedScale(): number {
+    return this.speedScale;
+  }
+
+  getLastError(): unknown {
+    return this.lastError;
+  }
+
+  clearLastError(): void {
+    this.lastError = null;
+    this.loggedErrorKey = null;
+  }
+
   getFps(): number {
     return this.fpsEstimate;
   }
@@ -116,6 +131,14 @@ export class FixedLoop {
     if (this.lastTimeMs === null) {
       this.lastTimeMs = nowMs;
       this.onRender(0, nowMs * 0.001);
+      return;
+    }
+
+    if (nowMs < this.lastTimeMs) {
+      // Clock stepped backward — resync anchor cleanly without negative dt or ticks.
+      this.lastTimeMs = nowMs;
+      const alpha = Math.min(1, Math.max(0, this.accumulator / this.fixedDt));
+      this.onRender(alpha, nowMs * 0.001);
       return;
     }
 
@@ -151,10 +174,27 @@ export class FixedLoop {
     this.onRender(alpha, nowMs * 0.001);
   }
 
+  private reportError(err: unknown): void {
+    this.lastError = err;
+    const key = err instanceof Error ? `${err.name}:${err.message}` : String(err);
+    // shortcut: deduplicate RAF error logs by key, upgrade trigger: structured telemetry sink.
+    if (this.loggedErrorKey !== key) {
+      this.loggedErrorKey = key;
+      if (typeof console !== 'undefined' && typeof console.error === 'function') {
+        console.error('[FixedLoop] Frame callback threw:', err);
+      }
+    }
+  }
+
   private handleFrame(nowMs: number): void {
     if (!this.running) return;
-    this.stepFrame(nowMs);
-    this.scheduleNext();
+    try {
+      this.stepFrame(nowMs);
+    } catch (err) {
+      this.reportError(err);
+    } finally {
+      this.scheduleNext();
+    }
   }
 
   private scheduleNext(): void {

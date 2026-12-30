@@ -74,6 +74,7 @@ export const HERO_DEFAULT_RADIUS = 18;
 export const HERO_DASH_DURATION = 0.18;
 export const HERO_DASH_SPEED_MULT = 3.2;
 export const HERO_SWAP_IFRAMES = 0.35;
+export const HERO_SWAP_COOLDOWN = 0.4;
 export const HERO_DASH_IFRAMES = 0.25;
 export const HERO_BENCH_HP_REGEN_PER_SEC = 3.5;
 export const HERO_BENCH_ENERGY_REGEN_PER_SEC = 10;

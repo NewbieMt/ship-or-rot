@@ -368,8 +368,9 @@ export function getBiomeDef(biome: BiomeId): BiomeDef {
 }
 
 export function getBiomeForWave(wave: number): BiomeId {
-  if (wave <= 3) return 'legacy_monolith';
-  if (wave <= 6) return 'node_modules_abyss';
+  const safeWave = Number.isFinite(wave) ? Math.max(1, Math.floor(wave)) : 1;
+  if (safeWave <= 3) return 'legacy_monolith';
+  if (safeWave <= 6) return 'node_modules_abyss';
   return 'ai_slop_singularity';
 }
 
@@ -381,8 +382,9 @@ const BOSS_RUSH_SEQUENCE: readonly BossKind[] = [
 ];
 
 export function getWaveSchedule(wave: number, mode: GameMode): WaveScheduleEntry {
+  const safeWave = Number.isFinite(wave) ? Math.max(1, Math.floor(wave)) : 1;
   if (mode === 'boss_rush') {
-    const idx = Math.max(0, Math.min(BOSS_RUSH_SEQUENCE.length - 1, wave - 1));
+    const idx = Math.max(0, Math.min(BOSS_RUSH_SEQUENCE.length - 1, safeWave - 1));
     const boss = BOSS_RUSH_SEQUENCE[idx];
     const biome: BiomeId =
       boss === 'spaghetti_leviathan'
@@ -391,7 +393,7 @@ export function getWaveSchedule(wave: number, mode: GameMode): WaveScheduleEntry
           ? 'ai_slop_singularity'
           : 'legacy_monolith';
     return {
-      wave,
+      wave: safeWave,
       biome,
       enemyCount: 6 + idx * 2,
       spawnIntervalSec: 2.3,
@@ -404,12 +406,12 @@ export function getWaveSchedule(wave: number, mode: GameMode): WaveScheduleEntry
     };
   }
 
-  if (wave <= WAVE_SCHEDULES.length) {
-    return WAVE_SCHEDULES[Math.max(0, wave - 1)];
+  if (safeWave <= WAVE_SCHEDULES.length) {
+    return WAVE_SCHEDULES[Math.max(0, safeWave - 1)];
   }
 
   // Endless SPRINT 404+ waves scale smoothly beyond wave 10.
-  const extra = wave - WAVE_SCHEDULES.length;
+  const extra = safeWave - WAVE_SCHEDULES.length;
   const cycleBiome = BIOME_ORDER[(extra - 1) % BIOME_ORDER.length];
   const boss: BossKind | undefined =
     extra % 3 === 0

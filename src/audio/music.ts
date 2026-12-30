@@ -271,6 +271,13 @@ export class AdaptiveMusicEngine {
     this.nextStepTime = 0;
   }
 
+  /** Park scheduler pointer slightly ahead of now so resume after suspend never bursts queued notes. */
+  park(): void {
+    const now = this.bus.ctx.currentTime;
+    const safeNow = Number.isFinite(now) ? now : 0;
+    this.nextStepTime = safeNow + 0.05;
+  }
+
   dispose(): void {
     this.disposed = true;
     this.stopAll();

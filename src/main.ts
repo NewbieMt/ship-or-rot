@@ -14,7 +14,7 @@ import './ui/styles.css';
 
 import { AudioEngine } from './audio/engine';
 import { FIXED_DT, REPLAY_VERSION, STORAGE_KEY } from './core/constants';
-import { ACHIEVEMENT_DEFS } from './core/content/achievements';
+import { ACHIEVEMENT_DEFS, getAchievementDef } from './core/content/achievements';
 import { t } from './core/content/barks';
 import { MODE_DEFS } from './core/content/biomes';
 import {
@@ -32,6 +32,7 @@ import {
   createInitialState,
   debugJumpTo,
   encodeReplayRLE,
+  quantizeInputFrame,
   step,
   verifyReplay,
   type DebugJumpStringTarget,
@@ -39,6 +40,7 @@ import {
 import { buildHudSnapshot } from './core/snapshot';
 import type {
   AchievementDef,
+  EndlessMutatorId,
   GameEvent,
   GameMode,
   GameState,
@@ -57,7 +59,7 @@ import type {
   UpgradeCard,
   VoiceMode,
 } from './core/types';
-import { InputManager } from './platform/input';
+import { InputManager, quantizeAimCoord } from './platform/input';
 import { FixedLoop } from './platform/loop';
 import {
   exportReplayJson,
@@ -70,7 +72,9 @@ import { HudController } from './ui/hud';
 import { MenuController } from './ui/menus';
 
 const VOICE_ORDER: readonly VoiceMode[] = ['normal', 'caveman', 'ultracave', 'megacave'];
+// shortcut: cap in-memory replay to 60,000 frames (~16.7 min @ 60Hz), upgrade trigger: streaming IndexedDB segments.
 const MAX_RECORDED_FRAMES = 60_000;
+// shortcut: cap localStorage RLE string to 180,000 chars (<256 KiB JSON), upgrade trigger: chunked IndexedDB replay store.
 const MAX_PERSISTED_RLE_LEN = 180_000;
 const HUD_UPDATE_INTERVAL_SEC = 0.055; // ~18 Hz steady updates + instant transitions
 const ATTRACT_MAX_TICKS = 18_000;
@@ -226,8 +230,18 @@ function bootstrap(): void {
   // Load versioned save & apply accessibility DOM attributes immediately.
   const loaded = loadSave();
   let save: MetaSave = loaded.save;
-  const saveRecovered = loaded.recovered;
+  let saveRecovered = loaded.recovered;
+  let persistWarned = false;
   applyRootAttributes(save);
+
+  const safePersistSave = (next: MetaSave): boolean => {
+    const ok = persistSave(next);
+    if (!ok && !persistWarned) {
+      persistWarned = true;
+      console.warn('[storage] Unable to persist save (quota or storage blocked).');
+    }
+    return ok;
+  };
 
   const dailyDateKey = new Date().toISOString().slice(0, 10);
   const dailySeedValue = dailySeed(dailyDateKey);
@@ -240,6 +254,9 @@ function bootstrap(): void {
   let attractSeed = 0x51a7_2026;
   let runCounter = 1;
   let debugSeedOverride: number | null = null;
+  let runHeroStart: HeroId = 'ponytail';
+  let runCustomModifiers: SeedConfig['customModifiers'] = undefined;
+  let runInitialMutators: EndlessMutatorId[] = [];
   let lastRunConfig: {
     mode: GameMode;
     seed?: number;
@@ -249,6 +266,8 @@ function bootstrap(): void {
 
   let recordedInputs: InputFrame[] = [];
   let lastReplay: ReplayData | null = save.lastReplay;
+  let cachedReplayRef: ReplayData | null = null;
+  let cachedReplayJson = '';
   let lastSummary: RunSummary | null = null;
   let lastHudPushSec = -1;
   let hudDirty = true;
@@ -301,30 +320,55 @@ function bootstrap(): void {
     if (isAttractMode || recordedInputs.length === 0) {
       return lastReplay ?? save.lastReplay;
     }
-    return {
+    const replay: ReplayData = {
       version: REPLAY_VERSION,
       seed: state.seed,
       mode: state.mode,
       dateKey: state.dateKey,
+      heroStart: runHeroStart,
       metaHash: computeMetaHash(state.metaBonuses),
       rleInputs: encodeReplayRLE(recordedInputs),
       finalTick: state.tick,
       finalScore: state.score,
       finalHash: hashGameState(state),
     };
+    if (runCustomModifiers?.megacaveMode) {
+      replay.megacaveMode = true;
+    }
+    if (runInitialMutators.length > 0) {
+      replay.mutators = [...runInitialMutators];
+    }
+    return replay;
+  };
+
+  const getCachedReplayJson = (replay: ReplayData | null): string => {
+    if (!replay) {
+      cachedReplayRef = null;
+      cachedReplayJson = '';
+      return '';
+    }
+    if (cachedReplayRef !== replay) {
+      cachedReplayRef = replay;
+      cachedReplayJson = exportReplayJson(replay);
+    }
+    return cachedReplayJson;
   };
 
   const persistCurrentReplaySnapshot = (): void => {
     const replay = buildReplayFromCurrent();
     if (!replay) return;
     lastReplay = replay;
+    cachedReplayRef = null;
     if (replay.rleInputs.length <= MAX_PERSISTED_RLE_LEN) {
       save = { ...save, lastReplay: replay };
-      persistSave(save);
+    } else {
+      // Clear stale previous replay so save never mismatches current oversize run.
+      save = { ...save, lastReplay: null };
     }
+    safePersistSave(save);
   };
 
-  const buildMenuContext = (): MenuContext => {
+  const buildMenuContext = (screen: UiScreen = currentScreen): MenuContext => {
     const lang = save.settings.lang;
     const voice = save.settings.voiceMode;
     const exported = lastReplay ?? save.lastReplay;
@@ -342,7 +386,8 @@ function bootstrap(): void {
       backend: renderer.getBackend(),
       saveRecovered,
       canResume: inRun && !runFinalized,
-      lastReplayJson: exported ? exportReplayJson(exported) : '',
+      // Lazily serialize replay JSON only when the Replay screen is opened.
+      lastReplayJson: screen === 'replay' ? getCachedReplayJson(exported) : '',
     };
   };
 
@@ -363,7 +408,7 @@ function bootstrap(): void {
   const setScreen = (screen: UiScreen): void => {
     currentScreen = screen;
     hudLayer.classList.toggle('hidden', !shouldShowHud(screen));
-    menus.setScreen(screen, buildMenuContext());
+    menus.setScreen(screen, buildMenuContext(screen));
     if (shouldShowHud(screen)) {
       hudDirty = true;
       pushHudUpdate(true);
@@ -373,11 +418,34 @@ function bootstrap(): void {
   const syncNewAchievements = (): void => {
     const unlocked = evaluateAchievements(state, save);
     if (unlocked.length === 0) return;
+
+    const freshForSave: string[] = [];
+    let rewardTotal = 0;
+    let lastTitle = '';
+
     for (const id of unlocked) {
       if (!state.unlockedAchievementsThisRun.includes(id)) {
         state.unlockedAchievementsThisRun.push(id);
-        hudDirty = true;
       }
+      if (!save.achievements.includes(id)) {
+        freshForSave.push(id);
+        const def = getAchievementDef(id);
+        rewardTotal += def?.commitReward ?? 0;
+        lastTitle = def ? t(def.nameKey, save.settings.lang, save.settings.voiceMode) : id;
+      }
+    }
+
+    if (freshForSave.length > 0) {
+      save = {
+        ...save,
+        commits: save.commits + rewardTotal,
+        totalCommitsEarned: save.totalCommitsEarned + rewardTotal,
+        achievements: [...save.achievements, ...freshForSave],
+      };
+      safePersistSave(save);
+      const prefix = save.settings.lang === 'vi' ? '★ MỞ KHÓA' : '★ UNLOCKED';
+      hud.showAchievementToast(`${prefix}: ${lastTitle}`);
+      hudDirty = true;
     }
   };
 
@@ -449,6 +517,11 @@ function bootstrap(): void {
       custom: options?.custom ? { ...options.custom } : undefined,
     };
 
+    const heroStart: HeroId = useMegacave ? 'megacave' : 'ponytail';
+    const effectiveCustom = useMegacave ? { ...options?.custom, megacaveMode: true } : options?.custom;
+    runHeroStart = heroStart;
+    runCustomModifiers = effectiveCustom ? { ...effectiveCustom } : undefined;
+
     inRun = true;
     isAttractMode = false;
     runFinalized = false;
@@ -463,8 +536,8 @@ function bootstrap(): void {
       metaBonuses: computeMetaBonuses(save),
       lang: save.settings.lang,
       voiceMode: save.settings.voiceMode,
-      heroStart: useMegacave ? 'megacave' : 'ponytail',
-      customModifiers: useMegacave ? { ...options?.custom, megacaveMode: true } : options?.custom,
+      heroStart,
+      customModifiers: runCustomModifiers,
     });
 
     if (useMegacave) {
@@ -473,9 +546,10 @@ function bootstrap(): void {
     } else if (save.megacaveUnlocked) {
       state.megacaveUnlocked = true;
     }
+    runInitialMutators = [...state.mutators];
 
     input.setSettings(save.settings.input);
-    hud.setMuted(save.settings.audio.muted);
+    hud.setMuted(save.settings.audio.muted, save.settings.lang);
     loop.setSpeedScale(save.settings.input.slowMoAssist ? 0.85 : 1.0);
     loop.setPaused(false);
     audio.playUi('confirm');
@@ -493,15 +567,21 @@ function bootstrap(): void {
     lastSummary = summary;
     if (replay) {
       lastReplay = replay;
+      cachedReplayRef = null;
     }
 
-    const saveReplay = replay && replay.rleInputs.length <= MAX_PERSISTED_RLE_LEN ? replay : undefined;
+    const isOversize = Boolean(replay && replay.rleInputs.length > MAX_PERSISTED_RLE_LEN);
+    const saveReplay = replay && !isOversize ? replay : undefined;
     const summaryForSave: RunSummary = { ...summary, replay: saveReplay };
     save = recordRunResult(save, summaryForSave);
+    if (isOversize) {
+      // Never retain a stale earlier replay when the finished run exceeded the save cap.
+      save = { ...save, lastReplay: null };
+    }
     if (state.megacaveUnlocked && !save.megacaveUnlocked) {
       save = { ...save, megacaveUnlocked: true };
     }
-    persistSave(save);
+    safePersistSave(save);
 
     inRun = false;
     isAttractMode = false;
@@ -513,12 +593,12 @@ function bootstrap(): void {
     if (currentScreen !== 'draft' || state.phase !== 'draft') return;
     unlockAudio();
     const hero = state.heroes[state.activeHero];
-    const draftFrame: InputFrame = {
+    const draftFrame = quantizeInputFrame({
       tick: state.tick,
       moveX: 0,
       moveY: 0,
-      aimX: hero.pos.x,
-      aimY: hero.pos.y,
+      aimX: quantizeAimCoord(hero.pos.x),
+      aimY: quantizeAimCoord(hero.pos.y),
       fire: false,
       altSkill: false,
       swap: false,
@@ -526,7 +606,7 @@ function bootstrap(): void {
       ult: false,
       draftPick: index,
       autoFire: save.settings.input.autoFire,
-    };
+    });
     if (inRun && recordedInputs.length < MAX_RECORDED_FRAMES) {
       recordedInputs.push(draftFrame);
     }
@@ -562,13 +642,13 @@ function bootstrap(): void {
     renderer.updateSettings(nextSettings.render);
     audio.setSettings(nextSettings.audio);
     input.setSettings(nextSettings.input);
-    hud.setMuted(nextSettings.audio.muted);
+    hud.setMuted(nextSettings.audio.muted, nextSettings.lang);
     loop.setSpeedScale(nextSettings.input.slowMoAssist ? 0.85 : 1.0);
-    persistSave(save);
+    safePersistSave(save);
 
     hudDirty = true;
     if (currentScreen !== 'playing') {
-      menus.setScreen(currentScreen, buildMenuContext());
+      menus.setScreen(currentScreen, buildMenuContext(currentScreen));
     }
     pushHudUpdate(true);
   };
@@ -618,8 +698,11 @@ function bootstrap(): void {
   const returnToTitle = (): void => {
     unlockAudio();
     audio.playUi('back');
-    if (inRun && recordedInputs.length > 0 && !isAttractMode) {
-      persistCurrentReplaySnapshot();
+    if (inRun && !isAttractMode) {
+      syncNewAchievements();
+      if (recordedInputs.length > 0) {
+        persistCurrentReplaySnapshot();
+      }
     }
     startAttractMode();
     setScreen('title');
@@ -687,12 +770,7 @@ function bootstrap(): void {
     },
     onRestart: () => {
       startRun(lastRunConfig.mode, {
-        seed:
-          lastRunConfig.mode === 'daily'
-            ? dailySeedValue
-            : lastRunConfig.mode === 'custom'
-              ? lastRunConfig.seed
-              : undefined,
+        seed: lastRunConfig.mode === 'daily' ? dailySeedValue : lastRunConfig.seed,
         custom: lastRunConfig.custom,
       });
     },
@@ -703,12 +781,12 @@ function bootstrap(): void {
       const res = purchaseLabNode(save, nodeId);
       if (res.ok) {
         save = res.save;
-        persistSave(save);
+        safePersistSave(save);
         audio.playUi('confirm');
       } else {
         audio.playUi('error');
       }
-      menus.setScreen('lab', buildMenuContext());
+      menus.setScreen('lab', buildMenuContext('lab'));
     },
     onUpdateSettings: (partial) => {
       unlockAudio();
@@ -722,7 +800,8 @@ function bootstrap(): void {
       const replay = buildReplayFromCurrent();
       if (!replay) return '';
       lastReplay = replay;
-      return exportReplayJson(replay);
+      cachedReplayRef = null;
+      return getCachedReplayJson(replay);
     },
     onImportReplayVerify: (json) => {
       unlockAudio();
@@ -747,7 +826,9 @@ function bootstrap(): void {
           ? 'Meta bonuses mismatch current Refactor Lab.'
           : check.computedHash === 'bad_rle'
             ? 'Malformed RLE input stream.'
-            : `Hash mismatch (expected ${parsed.replay.finalHash}, got ${check.computedHash})`;
+            : check.computedHash === 'bad_hero'
+              ? 'Unrecognized starting hero in replay.'
+              : `Hash mismatch (expected ${parsed.replay.finalHash}, got ${check.computedHash})`;
       return { ok: true, valid: false, hash: check.computedHash, message: reason };
     },
     onResetSave: () => {
@@ -758,15 +839,22 @@ function bootstrap(): void {
         // Ignore restricted storage environments.
       }
       save = loadSave().save;
+      saveRecovered = false;
+      recordedInputs = [];
+      runHeroStart = 'ponytail';
+      runCustomModifiers = undefined;
+      runInitialMutators = [];
       lastReplay = null;
+      cachedReplayRef = null;
+      cachedReplayJson = '';
       lastSummary = null;
       applyRootAttributes(save);
       renderer.updateSettings(save.settings.render);
       audio.setSettings(save.settings.audio);
       input.setSettings(save.settings.input);
-      hud.setMuted(save.settings.audio.muted);
+      hud.setMuted(save.settings.audio.muted, save.settings.lang);
       loop.setSpeedScale(save.settings.input.slowMoAssist ? 0.85 : 1.0);
-      persistSave(save);
+      safePersistSave(save);
       audio.playUi('back');
       startAttractMode();
       setScreen('title');
@@ -774,7 +862,7 @@ function bootstrap(): void {
   };
 
   const hud = new HudController(hudLayer, hudCallbacks);
-  hud.setMuted(save.settings.audio.muted);
+  hud.setMuted(save.settings.audio.muted, save.settings.lang);
   const menus = new MenuController(menuLayer, menuCallbacks);
 
   // Drain discrete edge hotkeys even while FixedLoop is paused (Pause / Draft / Menus).
@@ -814,8 +902,8 @@ function bootstrap(): void {
     }
 
     const activeHero = state.heroes[state.activeHero];
-    const frame = input.sampleFrame(state.tick, activeHero.pos, (sx, sy) =>
-      renderer.screenToWorld(sx, sy),
+    const frame = quantizeInputFrame(
+      input.sampleFrame(state.tick, activeHero.pos, (sx, sy) => renderer.screenToWorld(sx, sy)),
     );
     if (recordedInputs.length < MAX_RECORDED_FRAMES) {
       recordedInputs.push(frame);
@@ -921,9 +1009,9 @@ function bootstrap(): void {
             commits: save.commits + 150,
             totalCommitsEarned: save.totalCommitsEarned + 150,
           };
-          persistSave(save);
+          safePersistSave(save);
           if (currentScreen !== 'playing') {
-            menus.setScreen(currentScreen, buildMenuContext());
+            menus.setScreen(currentScreen, buildMenuContext(currentScreen));
           }
           hudDirty = true;
           pushHudUpdate(true);
@@ -933,9 +1021,9 @@ function bootstrap(): void {
         if (target === 'unlock_megacave') {
           debugJumpTo(state, target);
           save = { ...save, megacaveUnlocked: true };
-          persistSave(save);
+          safePersistSave(save);
           if (currentScreen !== 'playing') {
-            menus.setScreen(currentScreen, buildMenuContext());
+            menus.setScreen(currentScreen, buildMenuContext(currentScreen));
           }
           hudDirty = true;
           pushHudUpdate(true);
@@ -989,11 +1077,30 @@ function bootstrap(): void {
         if (!Number.isFinite(seed)) return;
         const normalized = (Math.trunc(seed) >>> 0) || 1;
         debugSeedOverride = normalized;
-        state.seed = normalized;
+        state = createInitialState({
+          seed: normalized,
+          mode: inRun ? state.mode : 'attract',
+          dateKey: state.dateKey,
+          metaBonuses: computeMetaBonuses(save),
+          lang: save.settings.lang,
+          voiceMode: save.settings.voiceMode,
+          heroStart: inRun ? runHeroStart : 'ponytail',
+          customModifiers: inRun ? runCustomModifiers : undefined,
+        });
+        state.megacaveUnlocked = save.megacaveUnlocked;
+        if (inRun && runCustomModifiers?.megacaveMode && save.megacaveUnlocked) {
+          state.flags.megacaveActive = true;
+        }
+        if (inRun) {
+          runInitialMutators = [...state.mutators];
+          recordedInputs = [];
+        }
+        hudDirty = true;
+        pushHudUpdate(true);
       },
       getReplayJson: () => {
         const replay = buildReplayFromCurrent();
-        return replay ? exportReplayJson(replay) : '';
+        return replay ? getCachedReplayJson(replay) : '';
       },
     };
 

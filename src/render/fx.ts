@@ -128,6 +128,16 @@ interface FloatingText {
   life: number;
   maxLife: number;
   scalePop: number;
+  hasPill: boolean;
+}
+
+function isFiniteNum(v: number): boolean {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+interface BatchBucket {
+  indices: number[];
+  active: boolean;
 }
 
 export interface FxImpulses {
@@ -151,6 +161,14 @@ const RUNE_GLYPHS = ['故', '則', '不', '非'];
 export class FxSystem {
   private particles: Particle[] = [];
   private particleCursor = 0;
+
+  // Reusable zero-GC particle batching buckets keyed by (kind/color/alphaBand)
+  private sparkBatches = new Map<string, BatchBucket>();
+  private polyBatches = new Map<string, BatchBucket>();
+  private circleBatches = new Map<string, BatchBucket>();
+  private diffPlusIndices: number[] = [];
+  private diffMinusIndices: number[] = [];
+  private runeIndices: number[] = [];
 
   private smears: SmearArc[] = [];
   private smearCursor = 0;
@@ -286,6 +304,7 @@ export class FxSystem {
         life: 0,
         maxLife: 0.7,
         scalePop: 1,
+        hasPill: false,
       });
     }
   }
@@ -332,6 +351,18 @@ export class FxSystem {
     gravity = 0,
     glyph = '',
   ): void {
+    if (
+      !isFiniteNum(x) ||
+      !isFiniteNum(y) ||
+      !isFiniteNum(vx) ||
+      !isFiniteNum(vy) ||
+      !isFiniteNum(size) ||
+      size <= 0 ||
+      !isFiniteNum(maxLife) ||
+      maxLife <= 0
+    ) {
+      return;
+    }
     const p = this.particles[this.particleCursor];
     this.particleCursor = (this.particleCursor + 1) % this.particles.length;
     p.active = true;
@@ -345,8 +376,8 @@ export class FxSystem {
     p.vrot = this.randRange(-9, 9);
     p.life = maxLife;
     p.maxLife = maxLife;
-    p.drag = drag;
-    p.gravity = gravity;
+    p.drag = isFiniteNum(drag) ? Math.max(0, drag) : 0;
+    p.gravity = isFiniteNum(gravity) ? gravity : 0;
     p.color = color;
     p.coreColor = coreColor;
     p.glyph = glyph;
@@ -369,6 +400,21 @@ export class FxSystem {
     gravity = 0,
     drag = 3.4,
   ): void {
+    if (
+      !isFiniteNum(x) ||
+      !isFiniteNum(y) ||
+      !isFiniteNum(count) ||
+      count <= 0 ||
+      !isFiniteNum(speedMin) ||
+      !isFiniteNum(speedMax) ||
+      !isFiniteNum(sizeMin) ||
+      !isFiniteNum(sizeMax) ||
+      !isFiniteNum(lifeMin) ||
+      !isFiniteNum(lifeMax) ||
+      lifeMax <= 0
+    ) {
+      return;
+    }
     const n = reducedFx ? Math.max(1, Math.ceil(count * 0.4)) : count;
     for (let i = 0; i < n; i++) {
       const a = this.randRange(0, Math.PI * 2);
@@ -403,6 +449,20 @@ export class FxSystem {
     dir: number,
     maxLife = 0.2,
   ): void {
+    if (
+      !isFiniteNum(x) ||
+      !isFiniteNum(y) ||
+      !isFiniteNum(angle) ||
+      !isFiniteNum(sweep) ||
+      !isFiniteNum(radius) ||
+      radius <= 0 ||
+      !isFiniteNum(thickness) ||
+      thickness <= 0 ||
+      !isFiniteNum(maxLife) ||
+      maxLife <= 0
+    ) {
+      return;
+    }
     const s = this.smears[this.smearCursor];
     this.smearCursor = (this.smearCursor + 1) % this.smears.length;
     s.active = true;
@@ -429,13 +489,25 @@ export class FxSystem {
     maxLife = 0.35,
     dashed = false,
   ): void {
+    if (
+      !isFiniteNum(x) ||
+      !isFiniteNum(y) ||
+      !isFiniteNum(startR) ||
+      !isFiniteNum(endR) ||
+      !isFiniteNum(thickness) ||
+      thickness <= 0 ||
+      !isFiniteNum(maxLife) ||
+      maxLife <= 0
+    ) {
+      return;
+    }
     const r = this.rings[this.ringCursor];
     this.ringCursor = (this.ringCursor + 1) % this.rings.length;
     r.active = true;
     r.x = x;
     r.y = y;
-    r.startR = startR;
-    r.endR = endR;
+    r.startR = Math.max(0, startR);
+    r.endR = Math.max(0, endR);
     r.thickness = thickness;
     r.color = color;
     r.dashed = dashed;
@@ -453,6 +525,18 @@ export class FxSystem {
     colorRole: ColorRole,
     maxLife = 0.16,
   ): void {
+    if (
+      !isFiniteNum(x1) ||
+      !isFiniteNum(y1) ||
+      !isFiniteNum(x2) ||
+      !isFiniteNum(y2) ||
+      !isFiniteNum(width) ||
+      width <= 0 ||
+      !isFiniteNum(maxLife) ||
+      maxLife <= 0
+    ) {
+      return;
+    }
     const b = this.beams[this.beamCursor];
     this.beamCursor = (this.beamCursor + 1) % this.beams.length;
     b.active = true;
@@ -469,6 +553,17 @@ export class FxSystem {
   }
 
   spawnDecal(kind: DecalKind, x: number, y: number, angle: number, scale: number, text = '', maxLife = 14): void {
+    if (
+      !isFiniteNum(x) ||
+      !isFiniteNum(y) ||
+      !isFiniteNum(angle) ||
+      !isFiniteNum(scale) ||
+      scale <= 0 ||
+      !isFiniteNum(maxLife) ||
+      maxLife <= 0
+    ) {
+      return;
+    }
     const d = this.decals[this.decalCursor];
     this.decalCursor = (this.decalCursor + 1) % this.decals.length;
     d.active = true;
@@ -493,13 +588,48 @@ export class FxSystem {
     bold = true,
     vy = -52,
     scalePop = 1.25,
+    hasPill = false,
   ): void {
+    if (
+      !isFiniteNum(x) ||
+      !isFiniteNum(y) ||
+      !isFiniteNum(size) ||
+      size <= 0 ||
+      !isFiniteNum(maxLife) ||
+      maxLife <= 0 ||
+      !isFiniteNum(vy) ||
+      !isFiniteNum(scalePop)
+    ) {
+      return;
+    }
+
+    let px = x + (hasPill ? 0 : this.randRange(-10, 10));
+    let py = y + (hasPill ? 0 : this.randRange(-6, 4));
+    const estHalfW = Math.max(26, text.length * size * 0.34);
+
+    // Stagger vertically against nearby active popups so TAG ASSIST!, SHATTER!, and boss banners never collide.
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+      for (let i = 0; i < this.popups.length; i++) {
+        const other = this.popups[i];
+        if (!other.active) continue;
+        const otherHalfW = Math.max(26, other.text.length * other.size * 0.34);
+        const minGapX = Math.max(44, estHalfW + otherHalfW - 8);
+        const minGapY = Math.max(20, (size + other.size) * 0.78 + (hasPill || other.hasPill ? 8 : 2));
+        if (Math.abs(other.x - px) < minGapX && Math.abs(other.y - py) < minGapY) {
+          py = py >= 140 ? other.y + minGapY : other.y - minGapY;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+
     const p = this.popups[this.popupCursor];
     this.popupCursor = (this.popupCursor + 1) % this.popups.length;
     p.active = true;
-    p.x = x + this.randRange(-10, 10);
-    p.y = y + this.randRange(-8, 4);
-    p.vx = this.randRange(-18, 18);
+    p.x = px;
+    p.y = py;
+    p.vx = hasPill ? 0 : this.randRange(-16, 16);
     p.vy = vy;
     p.text = text;
     p.color = color;
@@ -509,6 +639,7 @@ export class FxSystem {
     p.life = maxLife;
     p.maxLife = maxLife;
     p.scalePop = scalePop;
+    p.hasPill = hasPill;
   }
 
   addShake(intensity: number, duration: number, dirX = 0, dirY = 0): void {
@@ -695,7 +826,7 @@ export class FxSystem {
           this.impulses.zoomPunch = Math.min(0.06, this.impulses.zoomPunch + 0.024);
           this.spawnPopup(
             ev.pos.x,
-            ev.pos.y - 24,
+            ev.pos.y - 28,
             ev.chainCount > 1 ? `SHATTER ×${ev.chainCount}` : 'SHATTER!',
             pal.roles.gold,
             19,
@@ -720,7 +851,8 @@ export class FxSystem {
           this.spawnRing(ev.pos.x, ev.pos.y, 8, 72, 4, toCol, 0.32);
           this.spawnBurst('spark', ev.pos.x, ev.pos.y, 16, 80, 260, 2.5, 5, 0.18, 0.42, toCol, '#FFFFFF', reduced);
           this.addFlash(toCol, 0.12, reduced);
-          this.spawnPopup(ev.pos.x, ev.pos.y - 32, ev.assistTriggered ? 'TAG ASSIST!' : 'TAG!', toCol, 15, 0.72, true, -54, 1.35);
+          // Stagger well above SHATTER! (-28) so simultaneous swap-assist & shatter never overlap.
+          this.spawnPopup(ev.pos.x, ev.pos.y - 54, ev.assistTriggered ? 'TAG ASSIST!' : 'TAG!', toCol, 15, 0.78, true, -58, 1.32);
           break;
         }
 
@@ -838,7 +970,21 @@ export class FxSystem {
           this.addFlash(pal.roles.crimson, 0.26, reduced);
           this.addAberration(0.55, reduced);
           this.spawnRing(ev.pos.x, ev.pos.y, 18, 280, 7, pal.roles.crimson, 0.72);
-          this.spawnPopup(ev.pos.x, ev.pos.y - 68, ev.isSecret ? 'SECRET BOSS!' : 'BOSS INCOMING', pal.roles.crimson, 24, 1.35, true, -20, 1.5);
+          // Place boss entrance banner in clear band below Core sockets & well clear of top score pill / .hud-boss-bar.
+          const calloutX = isFiniteNum(ev.pos.x) ? Math.max(-220, Math.min(220, ev.pos.x)) : 0;
+          const calloutY = isFiniteNum(ev.pos.y) && ev.pos.y >= 160 ? Math.min(230, ev.pos.y + 64) : 195;
+          this.spawnPopup(
+            calloutX,
+            calloutY,
+            ev.isSecret ? 'SECRET BOSS!' : 'BOSS INCOMING',
+            pal.roles.crimson,
+            22,
+            1.6,
+            true,
+            -6,
+            1.18,
+            true,
+          );
           break;
         }
 
@@ -847,14 +993,15 @@ export class FxSystem {
           this.addRipple(ev.pos.x, ev.pos.y, 0.8, reduced);
           this.addAberration(0.6, reduced);
           this.spawnRing(ev.pos.x, ev.pos.y, 24, 240, 6, pal.roles.gold, 0.5);
-          this.spawnPopup(ev.pos.x, ev.pos.y - 54, `PHASE ${ev.phase}`, pal.roles.gold, 22, 1.05, true, -34, 1.45);
+          const phaseY = isFiniteNum(ev.pos.y) ? (ev.pos.y - 54 < -140 ? ev.pos.y + 78 : ev.pos.y - 54) : 185;
+          this.spawnPopup(ev.pos.x, phaseY, `PHASE ${ev.phase}`, pal.roles.gold, 21, 1.1, true, -24, 1.32, true);
           break;
         }
 
         case 'FAKE_VICTORY': {
           if (ev.active) {
             this.addAberration(0.95, reduced);
-            this.addFlash('#EF4444', 0.28, reduced);
+            this.addFlash(pal.roles.bug, 0.28, reduced);
             this.addShake(10, 0.45);
           }
           break;
@@ -998,7 +1145,7 @@ export class FxSystem {
   }
 
   update(dt: number, state: GameState): void {
-    const safeDt = dt < 0 ? 0 : dt > 0.05 ? 0.05 : dt;
+    const safeDt = isFiniteNum(dt) ? (dt < 0 ? 0 : dt > 0.05 ? 0.05 : dt) : 0;
 
     // Particles
     let activeP = 0;
@@ -1006,7 +1153,14 @@ export class FxSystem {
       const p = this.particles[i];
       if (!p.active) continue;
       p.life -= safeDt;
-      if (p.life <= 0) {
+      if (
+        !isFiniteNum(p.life) ||
+        p.life <= 0 ||
+        !isFiniteNum(p.x) ||
+        !isFiniteNum(p.y) ||
+        !isFiniteNum(p.size) ||
+        p.size <= 0
+      ) {
         p.active = false;
         continue;
       }
@@ -1025,7 +1179,9 @@ export class FxSystem {
       const s = this.smears[i];
       if (!s.active) continue;
       s.life -= safeDt;
-      if (s.life <= 0) s.active = false;
+      if (!isFiniteNum(s.life) || s.life <= 0 || !isFiniteNum(s.x) || !isFiniteNum(s.y) || !isFiniteNum(s.radius) || s.radius <= 0) {
+        s.active = false;
+      }
     }
 
     // Shockwave rings
@@ -1033,7 +1189,9 @@ export class FxSystem {
       const r = this.rings[i];
       if (!r.active) continue;
       r.life -= safeDt;
-      if (r.life <= 0) r.active = false;
+      if (!isFiniteNum(r.life) || r.life <= 0 || !isFiniteNum(r.x) || !isFiniteNum(r.y)) {
+        r.active = false;
+      }
     }
 
     // Ephemeral beams
@@ -1042,7 +1200,7 @@ export class FxSystem {
       const b = this.beams[i];
       if (!b.active) continue;
       b.life -= safeDt;
-      if (b.life <= 0) {
+      if (!isFiniteNum(b.life) || b.life <= 0 || !isFiniteNum(b.x1) || !isFiniteNum(b.y1) || !isFiniteNum(b.x2) || !isFiniteNum(b.y2)) {
         b.active = false;
         continue;
       }
@@ -1056,7 +1214,7 @@ export class FxSystem {
       const d = this.decals[i];
       if (!d.active) continue;
       d.life -= safeDt;
-      if (d.life <= 0) {
+      if (!isFiniteNum(d.life) || d.life <= 0 || !isFiniteNum(d.x) || !isFiniteNum(d.y)) {
         d.active = false;
         continue;
       }
@@ -1064,12 +1222,12 @@ export class FxSystem {
     }
     this.decalsActiveCount = activeD + state.decals.length;
 
-    // Popups
+    // Popups + gentle vertical separation for drifting overlapping labels
     for (let i = 0; i < this.popups.length; i++) {
       const p = this.popups[i];
       if (!p.active) continue;
       p.life -= safeDt;
-      if (p.life <= 0) {
+      if (!isFiniteNum(p.life) || p.life <= 0 || !isFiniteNum(p.x) || !isFiniteNum(p.y)) {
         p.active = false;
         continue;
       }
@@ -1077,6 +1235,31 @@ export class FxSystem {
       p.y += p.vy * safeDt;
       p.vy *= Math.exp(-2.8 * safeDt);
       p.vx *= Math.exp(-4.0 * safeDt);
+    }
+
+    if (safeDt > 0) {
+      const nudge = 85 * safeDt;
+      for (let i = 0; i < this.popups.length; i++) {
+        const a = this.popups[i];
+        if (!a.active) continue;
+        const aHalfW = Math.max(24, a.text.length * a.size * 0.32);
+        for (let j = i + 1; j < this.popups.length; j++) {
+          const b = this.popups[j];
+          if (!b.active) continue;
+          const bHalfW = Math.max(24, b.text.length * b.size * 0.32);
+          const minGapX = Math.max(40, aHalfW + bHalfW - 8);
+          const minGapY = Math.max(18, (a.size + b.size) * 0.72 + (a.hasPill || b.hasPill ? 8 : 2));
+          if (Math.abs(a.x - b.x) < minGapX && Math.abs(a.y - b.y) < minGapY) {
+            if (a.y <= b.y) {
+              a.y -= nudge * 0.5;
+              b.y += nudge * 0.5;
+            } else {
+              a.y += nudge * 0.5;
+              b.y -= nudge * 0.5;
+            }
+          }
+        }
+      }
     }
 
     // Decay impulses
@@ -1336,9 +1519,10 @@ export class FxSystem {
     for (let i = 0; i < this.rings.length; i++) {
       const r = this.rings[i];
       if (!r.active) continue;
-      const prog = 1 - r.life / Math.max(0.01, r.maxLife);
+      const prog = Math.max(0, Math.min(1, 1 - r.life / Math.max(0.01, r.maxLife)));
       const ease = 1 - Math.pow(1 - prog, 3);
-      const radius = r.startR + (r.endR - r.startR) * ease;
+      const radius = Math.max(0, r.startR + (r.endR - r.startR) * ease);
+      if (!isFiniteNum(radius) || !isFiniteNum(r.x) || !isFiniteNum(r.y) || radius <= 0.05) continue;
       const alpha = Math.max(0, 1 - prog);
       ctx.save();
       ctx.globalAlpha = alpha * 0.9;
@@ -1355,7 +1539,9 @@ export class FxSystem {
     for (let i = 0; i < this.smears.length; i++) {
       const s = this.smears[i];
       if (!s.active) continue;
-      const prog = 1 - s.life / Math.max(0.01, s.maxLife);
+      const prog = Math.max(0, Math.min(1, 1 - s.life / Math.max(0.01, s.maxLife)));
+      const outerR = Math.max(0, s.radius + prog * 10);
+      if (!isFiniteNum(outerR) || !isFiniteNum(s.x) || !isFiniteNum(s.y) || outerR <= 0.5) continue;
       const alpha = Math.max(0, 1 - prog * prog);
       const startA = s.angle - s.sweep * 0.5 * s.dir;
       const endA = s.angle + s.sweep * 0.5 * s.dir;
@@ -1365,137 +1551,261 @@ export class FxSystem {
       ctx.lineCap = 'round';
       ctx.globalAlpha = alpha * 0.55;
       ctx.strokeStyle = s.color;
-      ctx.lineWidth = s.thickness * (1.2 - prog * 0.55);
+      ctx.lineWidth = Math.max(1, s.thickness * (1.2 - prog * 0.55));
       ctx.beginPath();
-      ctx.arc(0, 0, s.radius + prog * 10, startA, endA, acw);
+      ctx.arc(0, 0, outerR, startA, endA, acw);
       ctx.stroke();
 
       ctx.globalAlpha = alpha * 0.95;
       ctx.strokeStyle = s.coreColor;
       ctx.lineWidth = Math.max(2, s.thickness * 0.36 * (1 - prog * 0.4));
       ctx.beginPath();
-      ctx.arc(0, 0, s.radius + 4 + prog * 10, startA + 0.14 * s.dir, endA - 0.08 * s.dir, acw);
+      ctx.arc(0, 0, outerR + 4, startA + 0.14 * s.dir, endA - 0.08 * s.dir, acw);
       ctx.stroke();
       ctx.restore();
     }
   }
 
+  private pushBatch(map: Map<string, BatchBucket>, key: string, idx: number): void {
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = { indices: [], active: true };
+      map.set(key, bucket);
+    }
+    bucket.active = true;
+    bucket.indices.push(idx);
+  }
+
   drawParticles(ctx: CanvasRenderingContext2D): void {
+    for (const b of this.sparkBatches.values()) { b.indices.length = 0; b.active = false; }
+    for (const b of this.polyBatches.values()) { b.indices.length = 0; b.active = false; }
+    for (const b of this.circleBatches.values()) { b.indices.length = 0; b.active = false; }
+    this.diffPlusIndices.length = 0;
+    this.diffMinusIndices.length = 0;
+    this.runeIndices.length = 0;
+
+    let any = false;
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
-      if (!p.active) continue;
-      const t = Math.max(0, p.life / Math.max(0.01, p.maxLife));
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
-      ctx.globalAlpha = Math.min(1, t * 1.4);
-
+      if (!p.active || !isFiniteNum(p.x) || !isFiniteNum(p.y) || !isFiniteNum(p.life) || p.life <= 0) continue;
+      any = true;
+      const t = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+      const aBand = Math.min(3, Math.floor(t * 4));
       switch (p.kind) {
-        case 'spark': {
-          const len = p.size * (1.6 + t * 1.8);
-          ctx.strokeStyle = p.color;
-          ctx.lineWidth = Math.max(1.2, p.size * 0.6 * t);
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(-len * 0.5, 0);
-          ctx.lineTo(len * 0.5, 0);
-          ctx.stroke();
-          ctx.fillStyle = p.coreColor;
-          ctx.beginPath();
-          ctx.arc(len * 0.3, 0, Math.max(0.8, p.size * 0.3 * t), 0, Math.PI * 2);
-          ctx.fill();
+        case 'spark':
+          this.pushBatch(this.sparkBatches, `${p.color}|${p.coreColor}|${aBand}`, i);
           break;
-        }
-        case 'rock': {
-          const sz = p.size * (0.45 + t * 0.55);
-          ctx.fillStyle = '#1f1c1b';
-          ctx.strokeStyle = p.color;
-          ctx.lineWidth = 1.4;
-          ctx.beginPath();
-          ctx.moveTo(-sz, -sz * 0.4);
-          ctx.lineTo(sz * 0.2, -sz);
-          ctx.lineTo(sz, sz * 0.1);
-          ctx.lineTo(sz * 0.3, sz * 0.9);
-          ctx.lineTo(-sz * 0.8, sz * 0.6);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
+        case 'rock':
+          this.pushBatch(this.polyBatches, `r|${p.color}|${aBand}`, i);
           break;
-        }
-        case 'shard': {
-          const sz = p.size * (0.4 + t * 0.65);
-          ctx.fillStyle = p.color;
-          ctx.beginPath();
-          ctx.moveTo(sz * 1.4, 0);
-          ctx.lineTo(0, sz * 0.55);
-          ctx.lineTo(-sz * 1.1, 0);
-          ctx.lineTo(0, -sz * 0.55);
-          ctx.closePath();
-          ctx.fill();
-          ctx.fillStyle = p.coreColor;
-          ctx.beginPath();
-          ctx.moveTo(sz * 0.8, 0);
-          ctx.lineTo(0, sz * 0.22);
-          ctx.lineTo(-sz * 0.5, 0);
-          ctx.lineTo(0, -sz * 0.22);
-          ctx.closePath();
-          ctx.fill();
+        case 'shard':
+          this.pushBatch(this.polyBatches, `s|${p.color}|${p.coreColor}|${aBand}`, i);
           break;
-        }
-        case 'ink': {
-          const sz = p.size * (0.5 + t * 0.5);
-          ctx.fillStyle = p.color;
-          ctx.beginPath();
-          ctx.ellipse(0, 0, sz * 1.8, sz * 0.55, 0, 0, Math.PI * 2);
-          ctx.fill();
+        case 'ink':
+          this.pushBatch(this.circleBatches, `i|${p.color}|${aBand}`, i);
           break;
-        }
+        case 'steam':
+          this.pushBatch(this.circleBatches, `m|${p.color}|${aBand}`, i);
+          break;
         case 'diff_plus':
-        case 'diff_minus': {
-          const isPlus = p.kind === 'diff_plus';
-          const sz = Math.max(9, p.size * (0.7 + t * 0.4));
-          ctx.fillStyle = '#090b10';
-          ctx.fillRect(-sz * 0.55, -sz * 0.52, sz * 1.1, sz * 1.04);
-          ctx.strokeStyle = isPlus ? p.coreColor : p.color;
-          ctx.lineWidth = 1.2;
-          ctx.strokeRect(-sz * 0.55, -sz * 0.52, sz * 1.1, sz * 1.04);
-          ctx.font = `bold ${Math.round(sz * 0.85)}px ${FONT_MONO}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = isPlus ? p.coreColor : p.color;
-          ctx.fillText(isPlus ? '+' : '-', 0, 0.5);
+          this.diffPlusIndices.push(i);
           break;
-        }
-        case 'rune': {
-          const sz = Math.max(10, p.size * (0.7 + t * 0.35));
-          ctx.font = `bold ${Math.round(sz)}px ${FONT_MONO}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = '#061d16';
-          ctx.fillText(p.glyph || '故', 1, 1);
-          ctx.fillStyle = p.color;
-          ctx.fillText(p.glyph || '故', 0, 0);
+        case 'diff_minus':
+          this.diffMinusIndices.push(i);
           break;
-        }
-        case 'steam': {
-          const r = p.size * (1.2 - t * 0.35);
-          ctx.globalAlpha = t * 0.34;
-          ctx.fillStyle = p.color;
-          ctx.beginPath();
-          ctx.arc(0, 0, r, 0, Math.PI * 2);
-          ctx.fill();
+        case 'rune':
+          this.runeIndices.push(i);
           break;
-        }
-        default: {
-          ctx.fillStyle = p.color;
-          ctx.beginPath();
-          ctx.arc(0, 0, Math.max(1, p.size * t), 0, Math.PI * 2);
-          ctx.fill();
+        default:
+          this.pushBatch(this.circleBatches, `d|${p.color}|${aBand}`, i);
           break;
+      }
+    }
+    if (!any) return;
+
+    const bandAlpha = [0.28, 0.56, 0.84, 1.0];
+    ctx.save();
+
+    // 1. Batched circles / ink ellipses / steam puffs (zero per-particle save/restore!)
+    for (const [key, bucket] of this.circleBatches.entries()) {
+      if (!bucket.active || bucket.indices.length === 0) continue;
+      const kindCode = key.charCodeAt(0);
+      const sep = key.lastIndexOf('|');
+      const band = key.charCodeAt(sep + 1) - 48;
+      const p0 = this.particles[bucket.indices[0]];
+      const alpha = kindCode === 109 /* 'm' steam */ ? bandAlpha[band] * 0.3 : bandAlpha[band];
+      ctx.globalAlpha = Math.max(0.05, Math.min(1, alpha));
+      ctx.fillStyle = p0.color;
+      ctx.beginPath();
+      for (let k = 0; k < bucket.indices.length; k++) {
+        const p = this.particles[bucket.indices[k]];
+        const t = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+        if (kindCode === 105 /* 'i' ink */) {
+          const sz = Math.max(0.5, p.size * (0.5 + t * 0.5));
+          ctx.moveTo(p.x + Math.cos(p.rot) * sz * 1.8, p.y + Math.sin(p.rot) * sz * 1.8);
+          ctx.ellipse(p.x, p.y, sz * 1.8, sz * 0.55, p.rot, 0, Math.PI * 2);
+        } else if (kindCode === 109 /* 'm' steam */) {
+          const r = Math.max(0.5, p.size * (1.2 - t * 0.35));
+          ctx.moveTo(p.x + r, p.y);
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        } else {
+          const r = Math.max(1, p.size * t);
+          ctx.moveTo(p.x + r, p.y);
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
         }
       }
-      ctx.restore();
+      ctx.fill();
     }
+
+    // 2. Batched rotated rocks & shards (trig math inline, single fill/stroke per color+band)
+    for (const [key, bucket] of this.polyBatches.entries()) {
+      if (!bucket.active || bucket.indices.length === 0) continue;
+      const isRock = key.charCodeAt(0) === 114; /* 'r' */
+      const sep = key.lastIndexOf('|');
+      const band = key.charCodeAt(sep + 1) - 48;
+      const p0 = this.particles[bucket.indices[0]];
+      ctx.globalAlpha = bandAlpha[band];
+      if (isRock) {
+        ctx.fillStyle = '#1f1c1b';
+        ctx.strokeStyle = p0.color;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (let k = 0; k < bucket.indices.length; k++) {
+          const p = this.particles[bucket.indices[k]];
+          const t = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+          const sz = Math.max(0.6, p.size * (0.45 + t * 0.55));
+          const c = Math.cos(p.rot);
+          const s = Math.sin(p.rot);
+          ctx.moveTo(p.x + (-sz * c + sz * 0.4 * s), p.y + (-sz * s - sz * 0.4 * c));
+          ctx.lineTo(p.x + (sz * 0.2 * c + sz * s), p.y + (sz * 0.2 * s - sz * c));
+          ctx.lineTo(p.x + (sz * c - sz * 0.1 * s), p.y + (sz * s + sz * 0.1 * c));
+          ctx.lineTo(p.x + (sz * 0.3 * c - sz * 0.9 * s), p.y + (sz * 0.3 * s + sz * 0.9 * c));
+          ctx.lineTo(p.x + (-sz * 0.8 * c - sz * 0.6 * s), p.y + (-sz * 0.8 * s + sz * 0.6 * c));
+          ctx.closePath();
+        }
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = p0.color;
+        ctx.beginPath();
+        for (let k = 0; k < bucket.indices.length; k++) {
+          const p = this.particles[bucket.indices[k]];
+          const t = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+          const sz = Math.max(0.6, p.size * (0.4 + t * 0.65));
+          const c = Math.cos(p.rot);
+          const s = Math.sin(p.rot);
+          ctx.moveTo(p.x + sz * 1.4 * c, p.y + sz * 1.4 * s);
+          ctx.lineTo(p.x - sz * 0.55 * s, p.y + sz * 0.55 * c);
+          ctx.lineTo(p.x - sz * 1.1 * c, p.y - sz * 1.1 * s);
+          ctx.lineTo(p.x + sz * 0.55 * s, p.y - sz * 0.55 * c);
+          ctx.closePath();
+        }
+        ctx.fill();
+
+        ctx.fillStyle = p0.coreColor;
+        ctx.beginPath();
+        for (let k = 0; k < bucket.indices.length; k++) {
+          const p = this.particles[bucket.indices[k]];
+          const t = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+          const sz = Math.max(0.6, p.size * (0.4 + t * 0.65));
+          const c = Math.cos(p.rot);
+          const s = Math.sin(p.rot);
+          ctx.moveTo(p.x + sz * 0.8 * c, p.y + sz * 0.8 * s);
+          ctx.lineTo(p.x - sz * 0.22 * s, p.y + sz * 0.22 * c);
+          ctx.lineTo(p.x - sz * 0.5 * c, p.y - sz * 0.5 * s);
+          ctx.lineTo(p.x + sz * 0.22 * s, p.y - sz * 0.22 * c);
+          ctx.closePath();
+        }
+        ctx.fill();
+      }
+    }
+
+    // 3. Batched sparks (rotated segments + tips in 1 stroke + 1 fill per color/core/band)
+    ctx.lineCap = 'round';
+    for (const [key, bucket] of this.sparkBatches.entries()) {
+      if (!bucket.active || bucket.indices.length === 0) continue;
+      const sep = key.lastIndexOf('|');
+      const band = key.charCodeAt(sep + 1) - 48;
+      const p0 = this.particles[bucket.indices[0]];
+      const alpha = bandAlpha[band];
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = p0.color;
+      ctx.lineWidth = Math.max(1.2, p0.size * 0.6 * ((band + 1) * 0.25));
+      ctx.beginPath();
+      for (let k = 0; k < bucket.indices.length; k++) {
+        const p = this.particles[bucket.indices[k]];
+        const t = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+        const halfLen = p.size * (0.8 + t * 0.9);
+        const dx = Math.cos(p.rot) * halfLen;
+        const dy = Math.sin(p.rot) * halfLen;
+        ctx.moveTo(p.x - dx, p.y - dy);
+        ctx.lineTo(p.x + dx, p.y + dy);
+      }
+      ctx.stroke();
+
+      ctx.fillStyle = p0.coreColor;
+      ctx.beginPath();
+      for (let k = 0; k < bucket.indices.length; k++) {
+        const p = this.particles[bucket.indices[k]];
+        const t = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+        const tipDist = p.size * (1.6 + t * 1.8) * 0.3;
+        const tx = p.x + Math.cos(p.rot) * tipDist;
+        const ty = p.y + Math.sin(p.rot) * tipDist;
+        const r = Math.max(0.8, p.size * 0.3 * t);
+        ctx.moveTo(tx + r, ty);
+        ctx.arc(tx, ty, r, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+
+    // 4. Text scraps (+ / - and classical runes) sharing textAlign/textBaseline state
+    if (this.diffPlusIndices.length > 0 || this.diffMinusIndices.length > 0 || this.runeIndices.length > 0) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 1.2;
+
+      const drawDiffBatch = (indices: number[], isPlus: boolean) => {
+        for (let k = 0; k < indices.length; k++) {
+          const p = this.particles[indices[k]];
+          const t = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+          const sz = Math.max(9, p.size * (0.7 + t * 0.4));
+          const col = isPlus ? p.coreColor : p.color;
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.globalAlpha = Math.min(1, t * 1.4);
+          ctx.fillStyle = '#090b10';
+          ctx.fillRect(-sz * 0.55, -sz * 0.52, sz * 1.1, sz * 1.04);
+          ctx.strokeStyle = col;
+          ctx.strokeRect(-sz * 0.55, -sz * 0.52, sz * 1.1, sz * 1.04);
+          ctx.font = `bold ${Math.round(sz * 0.85)}px ${FONT_MONO}`;
+          ctx.fillStyle = col;
+          ctx.fillText(isPlus ? '+' : '-', 0, 0.5);
+          ctx.restore();
+        }
+      };
+
+      if (this.diffPlusIndices.length > 0) drawDiffBatch(this.diffPlusIndices, true);
+      if (this.diffMinusIndices.length > 0) drawDiffBatch(this.diffMinusIndices, false);
+
+      for (let k = 0; k < this.runeIndices.length; k++) {
+        const p = this.particles[this.runeIndices[k]];
+        const t = Math.max(0, Math.min(1, p.life / Math.max(0.01, p.maxLife)));
+        const sz = Math.max(10, p.size * (0.7 + t * 0.35));
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.globalAlpha = Math.min(1, t * 1.4);
+        ctx.font = `bold ${Math.round(sz)}px ${FONT_MONO}`;
+        ctx.fillStyle = '#061d16';
+        ctx.fillText(p.glyph || '故', 1, 1);
+        ctx.fillStyle = p.color;
+        ctx.fillText(p.glyph || '故', 0, 0);
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
   }
 
   /**
@@ -1545,7 +1855,12 @@ export class FxSystem {
       ctx.font = `bold 34px ${FONT_MONO}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.lineWidth = 7;
+      ctx.fillStyle = 'rgba(5, 7, 10, 0.86)';
+      ctx.strokeStyle = hexToRgba(pal.roles.ponytail, 0.65);
+      ctx.lineWidth = 2;
+      ctx.fillRect(cx - 196, cy - 142, 392, 54);
+      ctx.strokeRect(cx - 196, cy - 142, 392, 54);
+      ctx.lineWidth = 6;
       ctx.strokeStyle = '#05070a';
       ctx.strokeText('DIFFING BLOAT...', cx, cy - 115);
       ctx.fillStyle = pal.roles.ponytail;
@@ -1620,8 +1935,8 @@ export class FxSystem {
     ctx.textBaseline = 'middle';
     for (let i = 0; i < this.popups.length; i++) {
       const p = this.popups[i];
-      if (!p.active) continue;
-      const prog = 1 - p.life / Math.max(0.01, p.maxLife);
+      if (!p.active || !isFiniteNum(p.x) || !isFiniteNum(p.y) || !isFiniteNum(p.life) || p.life <= 0) continue;
+      const prog = Math.max(0, Math.min(1, 1 - p.life / Math.max(0.01, p.maxLife)));
       const alpha = prog < 0.7 ? 1 : Math.max(0, (1 - prog) / 0.3);
       const pop = prog < 0.14 ? 0.7 + (prog / 0.14) * (p.scalePop - 0.7) : p.scalePop - Math.min(0.25, (prog - 0.14) * 0.45);
       ctx.save();
@@ -1629,6 +1944,15 @@ export class FxSystem {
       ctx.scale(pop, pop);
       ctx.globalAlpha = alpha;
       ctx.font = `${p.bold ? 'bold ' : ''}${p.size}px ${FONT_MONO}`;
+      if (p.hasPill) {
+        const pillW = Math.max(120, p.text.length * p.size * 0.66 + 26);
+        const pillH = p.size + 14;
+        ctx.fillStyle = 'rgba(7, 9, 14, 0.88)';
+        ctx.strokeStyle = hexToRgba(p.color, 0.72);
+        ctx.lineWidth = 1.8;
+        ctx.fillRect(-pillW * 0.5, -pillH * 0.5, pillW, pillH);
+        ctx.strokeRect(-pillW * 0.5, -pillH * 0.5, pillW, pillH);
+      }
       ctx.lineWidth = 4;
       ctx.strokeStyle = p.outline;
       ctx.lineJoin = 'round';

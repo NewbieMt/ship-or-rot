@@ -57,6 +57,10 @@ import {
   buildTextureCache,
   disposeTextureCache,
   ensureTextureVariant,
+  GUTTER_LINE_H,
+  GUTTER_LINES,
+  GUTTER_WIDTH,
+  refreshTexturePatterns,
   type GlowKind,
   type TextureCache,
 } from './textures';
@@ -66,10 +70,16 @@ const HERO_ORDER: readonly HeroId[] = ['ponytail', 'caveman', 'megacave'];
 export class GameRenderer {
   private displayCanvas: HTMLCanvasElement;
   private displayCtx: CanvasRenderingContext2D | null = null;
+  private fallbackCanvas: HTMLCanvasElement | null = null;
+  private fallbackCtx: CanvasRenderingContext2D | null = null;
+  private lastRenderCtx: CanvasRenderingContext2D | null = null;
+  private attemptedInlineDisplayCtx = false;
   private sceneCanvas: HTMLCanvasElement;
   private sceneCtx: CanvasRenderingContext2D;
   private postFx: PostFxPipeline | null = null;
   private backend: 'webgl2' | 'canvas2d' = 'canvas2d';
+  private permanentlyLost = false;
+  private lostSinceSec = -1;
 
   private settings: RenderSettings;
   private palette: ResolvedPalette;
@@ -112,7 +122,7 @@ export class GameRenderer {
     vignetteColor: [0.03, 0.04, 0.06],
     vignetteStrength: 0.55,
     bloomTint: [1, 0.92, 0.8],
-    bloomStrength: 0.24,
+    bloomStrength: 0.18,
     flashColor: [1, 1, 1],
     flashAlpha: 0,
     contrastBoost: 0,
@@ -136,6 +146,7 @@ export class GameRenderer {
         throw new Error('Could not initialize offscreen Canvas2D scene context');
       }
       this.sceneCtx = sctx;
+      this.lastRenderCtx = sctx;
     } else {
       pipe.dispose();
       this.postFx = null;
@@ -147,6 +158,7 @@ export class GameRenderer {
       this.displayCtx = dctx;
       this.sceneCanvas = canvas;
       this.sceneCtx = dctx;
+      this.lastRenderCtx = dctx;
     }
 
     this.textures = buildTextureCache(this.sceneCtx, this.palette);
@@ -168,7 +180,64 @@ export class GameRenderer {
   }
 
   getBackend(): 'webgl2' | 'canvas2d' {
+    if (this.permanentlyLost || this.postFx === null || this.postFx.isLost()) {
+      return 'canvas2d';
+    }
     return this.backend;
+  }
+
+  /**
+   * Acquire a visible Canvas2D target for postFx=false bypass or WebGL2 context loss.
+   * Keeps #game-canvas attached so InputManager.getBoundingClientRect() remains valid.
+   */
+  private acquireDirectCanvasCtx(): CanvasRenderingContext2D | null {
+    if (this.displayCtx) return this.displayCtx;
+    if (this.fallbackCtx && this.fallbackCanvas) {
+      if (this.fallbackCanvas.style.display !== 'block') {
+        this.fallbackCanvas.style.display = 'block';
+      }
+      return this.fallbackCtx;
+    }
+
+    const parent = this.displayCanvas.parentNode;
+    if (parent && typeof document !== 'undefined') {
+      const fc = document.createElement('canvas');
+      fc.setAttribute('data-fallback-canvas', '1');
+      fc.width = this.pixelW;
+      fc.height = this.pixelH;
+      fc.style.position = 'absolute';
+      fc.style.inset = '0';
+      fc.style.width = '100%';
+      fc.style.height = '100%';
+      fc.style.pointerEvents = 'none';
+      fc.style.zIndex = '1';
+      fc.style.display = 'block';
+      parent.insertBefore(fc, this.displayCanvas.nextSibling);
+      const fctx = fc.getContext('2d', { alpha: false });
+      if (fctx) {
+        this.fallbackCanvas = fc;
+        this.fallbackCtx = fctx;
+        return fctx;
+      }
+      parent.removeChild(fc);
+    }
+
+    // Detached/mock canvas path: probe inline 2D context once (never loops or logs spam).
+    if (!this.attemptedInlineDisplayCtx) {
+      this.attemptedInlineDisplayCtx = true;
+      const dctx = this.displayCanvas.getContext('2d', { alpha: false });
+      if (dctx) {
+        this.displayCtx = dctx;
+        return dctx;
+      }
+    }
+    return null;
+  }
+
+  private hideFallbackCanvas(): void {
+    if (this.fallbackCanvas && this.fallbackCanvas.style.display !== 'none') {
+      this.fallbackCanvas.style.display = 'none';
+    }
   }
 
   updateSettings(s: RenderSettings): void {
@@ -177,10 +246,14 @@ export class GameRenderer {
   }
 
   resize(width: number, height: number, dpr = 1): void {
-    const safeW = Math.max(160, Math.round(width));
-    const safeH = Math.max(120, Math.round(height));
-    const maxCap = Math.min(2, Math.max(1, this.settings.maxDpr || 2));
-    const safeDpr = Math.min(maxCap, Math.max(1, dpr));
+    const validW = Number.isFinite(width) && width > 0 ? width : 0;
+    const validH = Number.isFinite(height) && height > 0 ? height : 0;
+    const safeW = Math.max(160, Math.round(validW > 0 ? validW : 160));
+    const safeH = Math.max(120, Math.round(validH > 0 ? validH : 120));
+    const rawMaxDpr = Number.isFinite(this.settings.maxDpr) ? this.settings.maxDpr : 2;
+    const maxCap = Math.min(2, Math.max(1, rawMaxDpr));
+    const rawDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    const safeDpr = Math.min(maxCap, Math.max(1, rawDpr));
     const pw = Math.round(safeW * safeDpr);
     const ph = Math.round(safeH * safeDpr);
 
@@ -198,6 +271,12 @@ export class GameRenderer {
       if (this.sceneCanvas.width !== pw || this.sceneCanvas.height !== ph) {
         this.sceneCanvas.width = pw;
         this.sceneCanvas.height = ph;
+      }
+    }
+    if (this.fallbackCanvas) {
+      if (this.fallbackCanvas.width !== pw || this.fallbackCanvas.height !== ph) {
+        this.fallbackCanvas.width = pw;
+        this.fallbackCanvas.height = ph;
       }
     }
     this.lighting.resize(safeW, safeH);
@@ -218,20 +297,25 @@ export class GameRenderer {
 
   screenToWorld(sx: number, sy: number): Vec2 {
     const z = this.effectiveZoom || 1;
+    const safeSx = Number.isFinite(sx) ? sx : this.viewW * 0.5;
+    const safeSy = Number.isFinite(sy) ? sy : this.viewH * 0.5;
     return {
-      x: this.camX + (sx - this.viewW * 0.5) / z,
-      y: this.camY + (sy - this.viewH * 0.5) / z,
+      x: this.camX + (safeSx - this.viewW * 0.5) / z,
+      y: this.camY + (safeSy - this.viewH * 0.5) / z,
     };
   }
 
   ingestEvents(events: readonly GameEvent[], state: GameState): void {
     this.palette = resolvePalette(state.biome, this.settings, state.flags.megacaveActive);
-    ensureTextureVariant(this.textures, this.sceneCtx, this.palette);
+    ensureTextureVariant(this.textures, this.lastRenderCtx ?? this.sceneCtx, this.palette);
     this.fx.ingestEvents(events, state, this.palette, this.settings);
   }
 
   render(state: GameState, _alpha: number, nowSec: number): RenderStats {
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+
+    // Guard non-finite clock inputs so camera/animations can never become poisoned with NaN.
+    const safeNowSec = Number.isFinite(nowSec) ? nowSec : this.lastNowSec >= 0 ? this.lastNowSec : 0;
 
     // Detect run reset -> clear stale FX pools & ponytail hair springs
     if (state.tick < this.lastTick || (this.lastTick > 10 && state.tick <= 2)) {
@@ -243,14 +327,9 @@ export class GameRenderer {
     this.lastTick = state.tick;
 
     // Real frame dt for smooth visual animations & particles
-    const rawDt = this.lastNowSec < 0 ? 1 / 60 : nowSec - this.lastNowSec;
-    this.lastNowSec = nowSec;
-    const frameDt = rawDt < 0 ? 0 : rawDt > 0.05 ? 0.05 : rawDt;
-
-    // Update palette & texture variant cache lazily (zero work unless changed!)
-    this.palette = resolvePalette(state.biome, this.settings, state.flags.megacaveActive);
-    const { backdrop, pattern } = ensureTextureVariant(this.textures, this.sceneCtx, this.palette);
-    const pal = this.palette;
+    const rawDt = this.lastNowSec < 0 ? 1 / 60 : safeNowSec - this.lastNowSec;
+    this.lastNowSec = safeNowSec;
+    const frameDt = !Number.isFinite(rawDt) || rawDt < 0 ? 0 : rawDt > 0.05 ? 0.05 : rawDt;
 
     // Step pooled FX & impulse decay (freeze motion cleanly when paused)
     if (state.phase !== 'paused') {
@@ -258,11 +337,68 @@ export class GameRenderer {
     }
 
     // Update smooth spring-follow camera + subtle aim lookahead + shake
-    this.updateCamera(state, frameDt, nowSec);
+    this.updateCamera(state, frameDt, safeNowSec);
 
-    const ctx = this.sceneCtx;
+    // Promote prolonged or non-restorable WebGL2 loss permanently to Canvas2D.
+    if (this.postFx && this.postFx.isLost()) {
+      if (this.lostSinceSec < 0) this.lostSinceSec = safeNowSec;
+      if (this.postFx.isPermanentlyLost() || safeNowSec - this.lostSinceSec >= 2.0) {
+        this.permanentlyLost = true;
+        this.backend = 'canvas2d';
+        this.postFx.dispose();
+        this.postFx = null;
+      }
+    } else if (this.lostSinceSec >= 0) {
+      this.lostSinceSec = -1;
+    }
+
+    const glAvailable =
+      this.backend === 'webgl2' && this.postFx !== null && !this.postFx.isLost() && !this.permanentlyLost;
+    const usePostFx = glAvailable && this.settings.postFx;
+    const effectiveBackend: 'webgl2' | 'canvas2d' = usePostFx ? 'webgl2' : 'canvas2d';
+
+    // shortcut: when postFx=false or WebGL2 is lost, render straight onto a visible Canvas2D
+    // surface instead of uploading a full RGBA frame via texSubImage2D each tick under SwiftShader;
+    // upgrade trigger: switch to pure WebGL2 instanced sprites if hardware-only GPU is required.
+    let ctx: CanvasRenderingContext2D | null;
+    if (usePostFx) {
+      this.hideFallbackCanvas();
+      ctx = this.sceneCtx;
+    } else {
+      ctx = this.acquireDirectCanvasCtx();
+    }
+
+    if (!ctx) {
+      // Detached WebGL2 canvas with no parentNode and no inline 2D context: avoid wasting CPU offscreen.
+      return {
+        backend: 'canvas2d',
+        drawCalls: 0,
+        particlesActive: this.fx.particlesActiveCount,
+        decalsActive: this.fx.decalsActiveCount,
+        beamsActive: this.fx.beamsActiveCount,
+        renderMs: (typeof performance !== 'undefined' ? performance.now() : 0) - t0,
+        dpr: this.dpr,
+        width: this.viewW,
+        height: this.viewH,
+        cameraX: this.camX,
+        cameraY: this.camY,
+        cameraZoom: this.effectiveZoom,
+      };
+    }
+
+    if (this.lastRenderCtx !== ctx) {
+      refreshTexturePatterns(this.textures, ctx);
+      this.lastRenderCtx = ctx;
+    }
+
+    // Update palette & texture variant cache lazily (zero work unless changed!)
+    this.palette = resolvePalette(state.biome, this.settings, state.flags.megacaveActive);
+    const { backdrop, pattern, gutterStrip } = ensureTextureVariant(this.textures, ctx, this.palette);
+    const pal = this.palette;
+
     const w = this.viewW;
     const h = this.viewH;
+    const activeHero = state.heroes[state.activeHero];
     let drawCalls = 0;
 
     ctx.save();
@@ -294,12 +430,12 @@ export class GameRenderer {
       drawCalls++;
     }
 
-    // 4. Terminal editor-buffer left gutter with faint scrolling line numbers & header comment
-    this.drawTerminalChrome(ctx, state, pal, nowSec);
+    // 4. Terminal editor-buffer left gutter (cached offscreen strip -> 1-2 blits/frame) & header comment
+    this.drawTerminalChrome(ctx, state, pal, safeNowSec, gutterStrip);
     drawCalls += 2;
 
     // 5. Crisp arena boundary frame & alarm edge highlight
-    this.drawArenaFrame(ctx, state, pal, nowSec);
+    this.drawArenaFrame(ctx, state, pal, safeNowSec);
     drawCalls++;
 
     // 6. Persistent floor decals (scorch, craters, +/- diff scraps, runes, // TODO, LGTM)
@@ -308,7 +444,7 @@ export class GameRenderer {
 
     // 7. Floor hazards & warm-up telegraph geometry
     for (let i = 0; i < state.hazards.length; i++) {
-      drawHazard(ctx, state.hazards[i], pal, nowSec);
+      drawHazard(ctx, state.hazards[i], pal, safeNowSec);
       drawCalls++;
     }
 
@@ -343,40 +479,39 @@ export class GameRenderer {
     this.enemySortBuf.sort((a, b) => a.pos.y - b.pos.y);
 
     // 9. Prod Core / Quota Furnace & 4 Defense Sockets (Blocks)
-    drawProdCore(ctx, state.core, pal, nowSec, state.pagerAlarmActive);
+    drawProdCore(ctx, state.core, pal, safeNowSec, state.pagerAlarmActive);
     drawCalls++;
     for (let i = 0; i < state.core.sockets.length; i++) {
       const sk = state.core.sockets[i];
       const tgt = sk.targetId !== null ? this.enemyById.get(sk.targetId)?.pos ?? null : null;
-      drawCoreSocket(ctx, sk, pal, nowSec, tgt);
+      drawCoreSocket(ctx, sk, pal, safeNowSec, tgt);
       drawCalls++;
     }
 
     // 10. Shortcut debt rune tethers
-    drawDebtTethers(ctx, state, pal, nowSec);
+    drawDebtTethers(ctx, state, pal, safeNowSec);
 
     // 11. Pickups
     for (let i = 0; i < state.pickups.length; i++) {
-      drawPickup(ctx, state.pickups[i], pal, nowSec);
+      drawPickup(ctx, state.pickups[i], pal, safeNowSec);
       drawCalls++;
     }
 
     // 12. Y-sorted Enemies
     for (let i = 0; i < this.enemySortBuf.length; i++) {
-      drawEnemy(ctx, this.enemySortBuf[i], pal, nowSec);
+      drawEnemy(ctx, this.enemySortBuf[i], pal, safeNowSec);
       drawCalls++;
     }
 
     // 13. Boss (articulated multi-part rigs)
     if (state.boss && state.boss.active && !state.boss.defeated) {
-      drawBoss(ctx, state.boss, pal, nowSec);
+      drawBoss(ctx, state.boss, pal, safeNowSec);
       drawCalls++;
     }
 
     // 14. Cavecrew Drones + Heroes (show secondary hero dramatically during swap flash / Duo Ult!)
-    const activeHero = state.heroes[state.activeHero];
     for (let i = 0; i < state.drones.length; i++) {
-      drawDrone(ctx, state.drones[i], activeHero.pos, pal, nowSec);
+      drawDrone(ctx, state.drones[i], activeHero.pos, pal, safeNowSec);
       drawCalls++;
     }
     if (state.swapFlashTimer > 0 || state.duoUltPhase > 0) {
@@ -386,16 +521,16 @@ export class GameRenderer {
         const hState = state.heroes[id];
         if (state.duoUltPhase > 0 && id !== 'megacave') {
           drawShadow(ctx, this.textures, hState.pos.x, hState.pos.y, hState.radius, 0.45);
-          drawHero(ctx, hState, pal, nowSec, 0.92);
+          drawHero(ctx, hState, pal, safeNowSec, 0.92);
           drawCalls++;
         } else if (state.swapFlashTimer > 0 && hState.alive && (id === 'ponytail' || id === 'caveman')) {
-          drawHero(ctx, hState, pal, nowSec, Math.min(0.65, state.swapFlashTimer * 2.4));
+          drawHero(ctx, hState, pal, safeNowSec, Math.min(0.65, state.swapFlashTimer * 2.4));
           drawCalls++;
         }
       }
     }
     drawShadow(ctx, this.textures, activeHero.pos.x, activeHero.pos.y, activeHero.radius, 0.56);
-    drawHero(ctx, activeHero, pal, nowSec, 1);
+    drawHero(ctx, activeHero, pal, safeNowSec, 1);
     drawCalls++;
 
     // 15. Projectiles & Laser/Tesla/Link Beams
@@ -413,7 +548,7 @@ export class GameRenderer {
 
     // 17. Duo Ult cinematic monolith slam overlay
     if (state.duoUltPhase > 0) {
-      this.fx.drawDuoUltOverlay(ctx, state, pal, nowSec);
+      this.fx.drawDuoUltOverlay(ctx, state, pal, safeNowSec);
       drawCalls++;
     }
 
@@ -424,15 +559,15 @@ export class GameRenderer {
     ctx.restore(); // end world transform
 
     // 19. Half-resolution additive lightmap pass
-    this.renderLightmap(state, pal, nowSec);
-    const lightIntensity = this.settings.reducedFx ? 0.28 : pal.megacave ? 0.46 : 0.54;
+    this.renderLightmap(state, pal, safeNowSec);
+    const lightIntensity = this.settings.reducedFx ? 0.28 : pal.megacave ? 0.42 : 0.46;
     this.lighting.composite(ctx, w, h, lightIntensity);
     drawCalls++;
 
     // 20. Subtle tactile paper/film grain overlay (super light, skips in reducedFx)
     if (!this.settings.reducedFx && this.textures.grainPattern) {
       ctx.save();
-      ctx.globalAlpha = pal.megacave ? 0.42 : 0.24;
+      ctx.globalAlpha = pal.megacave ? 0.36 : 0.2;
       ctx.fillStyle = this.textures.grainPattern;
       ctx.fillRect(0, 0, w, h);
       ctx.restore();
@@ -447,16 +582,13 @@ export class GameRenderer {
       state.pagerAlarmActive ? 0.72 : 0,
     );
     const fakeVictoryActive = Boolean(state.boss?.fakeVictoryTriggered && (state.boss.fakeVictoryTimer ?? 0) > 0);
-    const alarmPulse = this.settings.reducedFx ? 0.45 : Math.sin(nowSec * 9.5) * 0.5 + 0.5;
+    const alarmPulse = this.settings.reducedFx ? 0.45 : Math.sin(safeNowSec * 9.5) * 0.5 + 0.5;
     const imp = this.fx.impulses;
 
     // 21. Edge alarms & Canvas2D fallback vignette/flash
-    const usePostFx = this.backend === 'webgl2' && this.postFx !== null && !this.postFx.isLost();
-    const bypassPostFx = !this.settings.postFx;
-
-    if (!usePostFx || bypassPostFx) {
-      // Pure Canvas2D vignette + flash + low-HP / fake-victory edges
-      this.drawCanvas2DOverlays(ctx, w, h, pal, lowDanger, alarmPulse, fakeVictoryActive, nowSec);
+    if (!usePostFx) {
+      // Drawn directly onto visible Canvas2D surface (never invisible offscreen sceneCanvas).
+      this.drawCanvas2DOverlays(ctx, w, h, pal, lowDanger, alarmPulse, fakeVictoryActive, safeNowSec);
       if (imp.flashAlpha > 0.01) {
         ctx.save();
         ctx.globalAlpha = imp.flashAlpha;
@@ -474,18 +606,18 @@ export class GameRenderer {
         ctx.strokeRect(3, 3, w - 6, h - 6);
       }
       if (fakeVictoryActive) {
-        this.drawFakeVictoryBars(ctx, w, h, nowSec);
+        this.drawFakeVictoryBars(ctx, w, h, safeNowSec);
       }
       ctx.restore();
     }
 
     ctx.restore();
 
-    // 22. Run lightweight WebGL2 single-pass fullscreen quad if active
+    // 22. Run lightweight WebGL2 single-pass fullscreen quad when postFx is enabled and healthy
     if (usePostFx && this.postFx) {
       const u = this.postFxUniforms;
-      u.bypass = bypassPostFx;
-      u.time = nowSec;
+      u.bypass = false;
+      u.time = safeNowSec;
       u.aberration = this.settings.reducedFx
         ? 0
         : Math.max(imp.aberration, fakeVictoryActive ? 0.85 : state.pagerAlarmActive ? 0.18 * alarmPulse : 0);
@@ -511,9 +643,10 @@ export class GameRenderer {
       }
 
       u.bloomTint = pal.bloomTint;
-      u.bloomStrength = this.settings.reducedFx ? 0.08 : 0.24;
+      u.bloomStrength = this.settings.reducedFx ? 0.06 : 0.18;
       u.flashColor = hexToRgb01(imp.flashHex);
-      u.flashAlpha = this.settings.reducedFx ? imp.flashAlpha * 0.35 : imp.flashAlpha;
+      // Avoid double-attenuating flash: fx.addFlash() already scales alpha by 0.25 under reducedFx.
+      u.flashAlpha = imp.flashAlpha;
       u.contrastBoost = state.hitstopTimer > 0 && !this.settings.reducedFx ? 0.12 : 0;
 
       this.postFx.render(this.sceneCanvas, this.pixelW, this.pixelH, u);
@@ -523,7 +656,7 @@ export class GameRenderer {
     const renderMs = (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
 
     return {
-      backend: this.backend,
+      backend: effectiveBackend,
       drawCalls,
       particlesActive: this.fx.particlesActiveCount,
       decalsActive: this.fx.decalsActiveCount,
@@ -542,20 +675,24 @@ export class GameRenderer {
     const hero = state.heroes[state.activeHero];
     const portrait = this.viewH > this.viewW * 1.1;
 
+    const safeFacing = Number.isFinite(hero.facing) ? hero.facing : 0;
+    const safeHx = Number.isFinite(hero.pos.x) ? hero.pos.x : 0;
+    const safeHy = Number.isFinite(hero.pos.y) ? hero.pos.y : 0;
+
     // Gentle aim lookahead clamped tightly
-    const aimDx = Math.cos(hero.facing) * 32;
-    const aimDy = Math.sin(hero.facing) * 24;
+    const aimDx = Math.cos(safeFacing) * 32;
+    const aimDy = Math.sin(safeFacing) * 24;
 
     let targetX: number;
     let targetY: number;
     if (portrait) {
       // Portrait mobile: keep active hero centered nicely with Core context
-      targetX = hero.pos.x * 0.72 + aimDx * 0.5;
-      targetY = hero.pos.y * 0.65 + aimDy * 0.5;
+      targetX = safeHx * 0.72 + aimDx * 0.5;
+      targetY = safeHy * 0.65 + aimDy * 0.5;
     } else {
       // Desktop: dramatic framing keeping Prod Core anchored + subtle dynamic follow
-      targetX = hero.pos.x * 0.16 + aimDx * 0.35;
-      targetY = hero.pos.y * 0.16 + aimDy * 0.35;
+      targetX = safeHx * 0.16 + aimDx * 0.35;
+      targetY = safeHy * 0.16 + aimDy * 0.35;
     }
 
     const maxPanX = Math.max(0, ARENA_HALF_W - (this.viewW * 0.45) / Math.max(0.25, this.camZoom));
@@ -563,12 +700,15 @@ export class GameRenderer {
     targetX = Math.max(-maxPanX, Math.min(maxPanX, targetX));
     targetY = Math.max(-maxPanY, Math.min(maxPanY, targetY));
 
-    const lerp = 1 - Math.exp(-7.5 * Math.max(0.001, dt));
+    if (!Number.isFinite(this.camX)) this.camX = 0;
+    if (!Number.isFinite(this.camY)) this.camY = 0;
+    const safeDt = Number.isFinite(dt) && dt > 0.001 ? dt : 0.001;
+    const lerp = 1 - Math.exp(-7.5 * safeDt);
     this.camX += (targetX - this.camX) * lerp;
     this.camY += (targetY - this.camY) * lerp;
 
     const imp = this.fx.impulses;
-    const punch = this.settings.reducedFx ? 0 : imp.zoomPunch;
+    const punch = this.settings.reducedFx ? 0 : Number.isFinite(imp.zoomPunch) ? imp.zoomPunch : 0;
     this.effectiveZoom = this.camZoom * (1 + punch);
 
     // Directional damped shake (reduced gently in reducedFx)
@@ -590,50 +730,18 @@ export class GameRenderer {
     state: GameState,
     pal: ResolvedPalette,
     nowSec: number,
+    gutterStrip: HTMLCanvasElement,
   ): void {
-    // Left code editor gutter with scrolling monospace line numbers & diff bar ticks
+    // Left code editor gutter from pre-baked repeating strip (1-2 drawImage blits vs 34 fillText/frame!)
     if (this.settings.showLineNumbers) {
-      const gutterW = 54;
-      ctx.fillStyle = pal.gutterBg;
-      ctx.fillRect(ARENA_MIN_X, ARENA_MIN_Y, gutterW, ARENA_HEIGHT);
-
-      ctx.strokeStyle = pal.gutterBorder;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(ARENA_MIN_X + gutterW, ARENA_MIN_Y);
-      ctx.lineTo(ARENA_MIN_X + gutterW, ARENA_MIN_Y + ARENA_HEIGHT);
-      ctx.stroke();
-
-      const lineH = 28;
-      const scrollPx = (nowSec * 14) % lineH;
-      const baseLine = Math.floor((nowSec * 14) / lineH);
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(ARENA_MIN_X, ARENA_MIN_Y, gutterW, ARENA_HEIGHT);
-      ctx.clip();
-
-      ctx.font = `11px ${FONT_MONO}`;
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-
-      const rows = Math.ceil(ARENA_HEIGHT / lineH) + 2;
-      for (let i = 0; i < rows; i++) {
-        const y = ARENA_MIN_Y + i * lineH - scrollPx + 14;
-        const ln = ((baseLine + i) % 999) + 1;
-        const lnStr = ln < 10 ? `00${ln}` : ln < 100 ? `0${ln}` : String(ln);
-        const mod = ln % 17;
-        if (mod === 3 || mod === 11) {
-          ctx.fillStyle = pal.diffPlus;
-          ctx.fillRect(ARENA_MIN_X + gutterW - 4, y - 9, 3, 18);
-        } else if (mod === 7) {
-          ctx.fillStyle = pal.diffMinus;
-          ctx.fillRect(ARENA_MIN_X + gutterW - 4, y - 9, 3, 18);
-        }
-        ctx.fillStyle = mod === 0 ? pal.gutterAccent : pal.gutterText;
-        ctx.fillText(lnStr, ARENA_MIN_X + gutterW - 9, y);
+      const stripH = GUTTER_LINES * GUTTER_LINE_H;
+      const sy = Math.floor((((nowSec * 14) % stripH) + stripH) % stripH);
+      const firstH = Math.min(ARENA_HEIGHT, stripH - sy);
+      ctx.drawImage(gutterStrip, 0, sy, GUTTER_WIDTH, firstH, ARENA_MIN_X, ARENA_MIN_Y, GUTTER_WIDTH, firstH);
+      if (firstH < ARENA_HEIGHT) {
+        const rem = ARENA_HEIGHT - firstH;
+        ctx.drawImage(gutterStrip, 0, 0, GUTTER_WIDTH, rem, ARENA_MIN_X, ARENA_MIN_Y + firstH, GUTTER_WIDTH, rem);
       }
-      ctx.restore();
     }
 
     // Subtle top terminal editor buffer comment line
@@ -701,7 +809,7 @@ export class GameRenderer {
     const lm = this.lighting;
     lm.begin(pal);
 
-    // Prod Core glowing hearth
+    // Prod Core glowing hearth (moderated alpha preserves PROD/3AM ink legibility)
     const corePct = state.core.hp / Math.max(1, state.core.maxHp);
     const coreGlowKind: GlowKind =
       corePct <= 0.3 || state.pagerAlarmActive
@@ -718,13 +826,13 @@ export class GameRenderer {
       (0 - this.camX) * this.effectiveZoom + this.viewW * 0.5 + this.shakeX,
       (0 - this.camY) * this.effectiveZoom + this.viewH * 0.5 + this.shakeY,
       (165 + state.core.bonfireHeat * 0.8) * corePulse * this.effectiveZoom,
-      coreGlowKind === 'danger' ? 0.72 : 0.62,
+      coreGlowKind === 'danger' ? 0.54 : 0.46,
     );
 
     // Active hero aura
     const hero = state.heroes[state.activeHero];
     const hKind: GlowKind = hero.id === 'caveman' ? 'amber' : hero.id === 'megacave' ? 'jade' : 'cyan';
-    this.lightAddBound(hKind, hero.pos.x, hero.pos.y, hero.chargeReady ? 128 : 95, hero.chargeReady ? 0.65 : 0.44);
+    this.lightAddBound(hKind, hero.pos.x, hero.pos.y, hero.chargeReady ? 128 : 95, hero.chargeReady ? 0.6 : 0.4);
 
     // Active defense sockets soft accent pools
     for (let i = 0; i < state.core.sockets.length; i++) {
@@ -735,28 +843,29 @@ export class GameRenderer {
       this.lightAddBound(gKind, sk.pos.x, sk.pos.y, 58, 0.34);
     }
 
-    // Active boss aura
+    // Active boss aura (calendar_335 uses lighter glow so warm parchment ink stays sharp)
     if (state.boss && state.boss.active && !state.boss.defeated) {
+      const isCal = state.boss.kind === 'calendar_335';
       const bKind: GlowKind =
         state.boss.kind === 'infinite_loop_singularity'
           ? 'magenta'
           : state.boss.kind === 'spaghetti_leviathan'
             ? 'emerald'
-            : state.boss.kind === 'calendar_335'
-              ? 'gold'
+            : isCal
+              ? 'amber'
               : 'amber';
-      this.lightAddBound(bKind, state.boss.pos.x, state.boss.pos.y, state.boss.radius * 2.8, 0.52);
+      this.lightAddBound(bKind, state.boss.pos.x, state.boss.pos.y, state.boss.radius * 2.5, isCal ? 0.28 : 0.46);
     }
 
     // High-value pickups (<input type="date">, warm_cache, commit_shard)
     for (let i = 0; i < state.pickups.length; i++) {
       const p = state.pickups[i];
       if (p.kind === 'native_date') {
-        this.lightAddBound('gold', p.pos.x, p.pos.y, 72, 0.68);
+        this.lightAddBound('amber', p.pos.x, p.pos.y, 64, 0.4);
       } else if (p.kind === 'warm_cache') {
-        this.lightAddBound('amber', p.pos.x, p.pos.y, 44, 0.38);
+        this.lightAddBound('amber', p.pos.x, p.pos.y, 44, 0.36);
       } else if (p.kind === 'hp_coffee') {
-        this.lightAddBound('emerald', p.pos.x, p.pos.y, 38, 0.32);
+        this.lightAddBound('emerald', p.pos.x, p.pos.y, 38, 0.28);
       }
     }
 
@@ -814,8 +923,18 @@ export class GameRenderer {
       this.sceneCanvas.width = 1;
       this.sceneCanvas.height = 1;
     }
+    if (this.fallbackCanvas) {
+      if (this.fallbackCanvas.parentNode) {
+        this.fallbackCanvas.parentNode.removeChild(this.fallbackCanvas);
+      }
+      this.fallbackCanvas.width = 1;
+      this.fallbackCanvas.height = 1;
+      this.fallbackCanvas = null;
+      this.fallbackCtx = null;
+    }
     this.enemyById.clear();
     this.enemySortBuf.length = 0;
     this.displayCtx = null;
+    this.lastRenderCtx = null;
   }
 }
