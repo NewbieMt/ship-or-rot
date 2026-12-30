@@ -1,5 +1,5 @@
 # SHIP OR ROT: Ponytail × Caveman
-
+*Kết quả của: 50 phút nữa reset token r, đốt hộ tao, dùng mọi thứ mày có, nhanh lên*
 **Zero Bloat · 50-Minute Quota Bonfire Edition**
 
 [English](#english) | [Tiếng Việt](#tiếng-việt)
