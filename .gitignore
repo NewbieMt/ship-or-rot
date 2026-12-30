@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+*.tsbuildinfo
+
+# Local & environment files
+*.local
+.env
+.env.*
+
+# Logs
+*.log
+npm-debug.log*
+
+# Test, Playwright & E2E artifacts
+coverage/
+test-results/
+playwright-report/
+tests/e2e/artifacts/
+tests/e2e/screenshots/
+tests/e2e/__pycache__/
+__pycache__/
+*.pyc
+
+# Agent metadata (never commit)
+.agents/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
