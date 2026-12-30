@@ -72,7 +72,7 @@ export class AudioEngine {
   private musicFilter: BiquadFilterNode | null = null;
   private sfx: SfxSynth | null = null;
   private music: AdaptiveMusicEngine | null = null;
-  private unlockAttempted = false;
+  private wasRunning = false;
   private disposed = false;
   private stateChangeHandler: (() => void) | null = null;
 
@@ -88,7 +88,7 @@ export class AudioEngine {
     };
   }
 
-  /** Lazily construct and resume Web Audio on the first user gesture. */
+  /** Lazily construct and resume Web Audio on the first (or retried) user gesture. */
   unlock(): void {
     if (this.disposed) return;
 
@@ -107,20 +107,36 @@ export class AudioEngine {
     const ctx = this.ctx;
     if (!ctx || ctx.state === 'closed') return;
 
-    this.unlockAttempted = true;
     this.applyMasterGain();
     this.applyBusVolumes();
 
+    if (ctx.state === 'running') {
+      this.onContextRunning();
+      return;
+    }
+
     if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      this.music?.park();
       try {
         const maybePromise = ctx.resume();
-        if (maybePromise && typeof maybePromise.catch === 'function') {
-          void maybePromise.catch(() => {
-            // Headless environments without audio hardware may reject resume().
-          });
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          void maybePromise.then(
+            () => {
+              if (!this.disposed && this.ctx && this.ctx.state === 'running') {
+                this.onContextRunning();
+              }
+            },
+            () => {
+              // Headless or restricted sandboxes may reject resume().
+              // Keep isUnlocked() false so subsequent gestures retry cleanly.
+              this.wasRunning = false;
+              this.music?.park();
+            },
+          );
         }
       } catch {
         // Ignore synchronous resume errors in restricted sandboxes.
+        this.wasRunning = false;
       }
     }
   }
@@ -158,26 +174,31 @@ export class AudioEngine {
 
   /** Trigger procedural SFX for simulation events emitted this tick batch. */
   ingestEvents(events: readonly GameEvent[], state: GameState): void {
-    if (this.disposed || !this.sfx || !this.ctx || this.ctx.state === 'closed') return;
+    if (this.disposed || !this.sfx || !this.ctx || this.ctx.state !== 'running') return;
     this.sfx.ingestEvents(events, state, this.settings.muted);
   }
 
   /** Drive lookahead adaptive music scheduler and ambient pager/mimic cues. */
   updateMusic(state: GameState, dt: number): void {
-    if (this.disposed || !this.ctx || this.ctx.state === 'closed') return;
+    if (this.disposed || !this.ctx) return;
+    if (this.ctx.state !== 'running') {
+      // Park scheduler cleanly while suspended so zero zombie bursts fire on unlock.
+      this.music?.park();
+      return;
+    }
     this.music?.update(state, dt, this.settings.muted);
     this.sfx?.updateAmbient(state, dt, this.settings.muted);
   }
 
   /** Optional UI click feedback helper for menu/button interactions. */
   playUi(kind: UiSfxKind = 'click'): void {
-    if (this.disposed || this.settings.muted || !this.sfx) return;
+    if (this.disposed || this.settings.muted || !this.sfx || !this.ctx || this.ctx.state !== 'running') return;
     this.sfx.playUi(kind);
   }
 
   isUnlocked(): boolean {
     if (this.disposed || !this.ctx || this.ctx.state === 'closed') return false;
-    return this.ctx.state === 'running' || this.unlockAttempted;
+    return this.ctx.state === 'running';
   }
 
   isMuted(): boolean {
@@ -188,7 +209,7 @@ export class AudioEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.unlockAttempted = false;
+    this.wasRunning = false;
 
     const ctx = this.ctx;
     this.teardownNodes();
@@ -288,9 +309,10 @@ export class AudioEngine {
       this.stateChangeHandler = () => {
         if (this.disposed || !this.ctx) return;
         if (this.ctx.state === 'running') {
-          this.unlockAttempted = true;
-          this.applyMasterGain();
-          this.applyBusVolumes();
+          this.onContextRunning();
+        } else {
+          this.wasRunning = false;
+          this.music?.park();
         }
       };
       try {
@@ -302,6 +324,16 @@ export class AudioEngine {
 
     this.applyMasterGain();
     this.applyBusVolumes();
+  }
+
+  private onContextRunning(): void {
+    this.applyMasterGain();
+    this.applyBusVolumes();
+    if (!this.wasRunning) {
+      this.wasRunning = true;
+      this.music?.park();
+      this.sfx?.resetTimers();
+    }
   }
 
   private applyMasterGain(): void {

@@ -2,7 +2,7 @@
 """Opaque-box Playwright + Pillow E2E suite for SHIP OR ROT: Ponytail x Caveman.
 
 Implements the 4-tier requirement-driven test matrix (51 tests) and DOM/debug
-hook contract specified in /home/antigravity/TEST_INFRA.md.
+hook contract specified in ../TEST_INFRA.md (workspace spec doc).
 
 Uses only Python 3.12 stdlib, pre-installed playwright (1.65.2), Pillow (13.0.0),
 and /opt/ms-playwright/chromium-1255. No runtime downloads required.
@@ -96,6 +96,7 @@ CANONICAL_SCREENSHOTS = [
     "10_fallback_canvas2d.png",
     "11_modes_daily.png",
     "12_boss_calendar.png",
+    "13_fake_victory.png",
 ]
 
 
@@ -1408,10 +1409,15 @@ def t1_18_replay_export_verify(r: Runner) -> str:
     ctx, page, mon = r.open_session()
     try:
         r.start_standard_run(page)
-        r.hold_key(page, "d", 220)
-        r.aim_and_fire(page, 850, 360, ms=200)
-        r.debug_jump(page, "summary_victory")
-        r.require_element(page, ("screen-summary",), "Summary screen", timeout_ms=2500)
+        # Authentic diagonal movement + mouse aim + fire without debug_jump mutating state.
+        page.keyboard.down("d")
+        page.keyboard.down("w")
+        page.wait_for_timeout(180)
+        page.keyboard.up("w")
+        page.keyboard.up("d")
+        r.aim_and_fire(page, 850, 360, ms=220)
+        r.click_required(page, ("btn-pause",), "Pause button", text_pattern=r"pause|tạm dừng")
+        r.require_element(page, ("screen-pause",), "Pause screen", timeout_ms=2000)
         r.click_required(page, ("btn-quit-title",), "Quit to title button", text_pattern=r"title|menu|trang chủ")
         r.click_required(page, ("btn-replay",), "Replay button", text_pattern=r"replay|xem lại")
         r.require_element(page, ("screen-replay",), "Replay screen")
@@ -1423,12 +1429,13 @@ def t1_18_replay_export_verify(r: Runner) -> str:
             raise AssertionError("Exported replay textarea did not contain valid JSON object")
         r.click_required(page, ("replay-verify-btn",), "Replay verify button", text_pattern=r"verify|kiểm")
         status_txt = r.require_element(page, ("replay-status",), "Replay status readout").inner_text().upper()
-        if "VALID" not in status_txt and "OK" not in status_txt and "PASS" not in status_txt:
-            raise AssertionError(f"Replay verify did not report valid status: '{status_txt}'")
+        status_stripped = status_txt.strip()
+        if not re.match(r"^VALID\b", status_stripped) or status_stripped.startswith("INVALID"):
+            raise AssertionError(f"Replay verify did not report VALID status: '{status_txt}'")
         v = mon.violations()
         if v:
             raise AssertionError("; ".join(v))
-        return f"bytes={len(raw)} status={status_txt.strip()[:40]}"
+        return f"bytes={len(raw)} status={status_stripped[:40]}"
     finally:
         r.close_session(ctx, mon)
 
@@ -1441,7 +1448,7 @@ def t1_19_accessibility_toggles(r: Runner) -> str:
             r.toggle_setting(page, tid, True)
         for sid in ("slider-sfx", "slider-music"):
             sl = r.require_element(page, (sid,), f"Audio slider {sid}")
-            sl.fill("0.4")
+            sl.fill("40")
         st = r.require_debug_state(page)
         for flag in ("reducedFx", "colorblind", "slowMo", "autoFire"):
             if not st.get(flag):
@@ -1449,7 +1456,7 @@ def t1_19_accessibility_toggles(r: Runner) -> str:
         v = mon.violations()
         if v:
             raise AssertionError("; ".join(v))
-        return "all 4 toggles ON + sliders adjusted"
+        return "all 4 toggles ON + sliders adjusted to 40%"
     finally:
         r.close_session(ctx, mon)
 
@@ -1507,6 +1514,8 @@ def t1_22_boss_and_fake_victory(r: Runner) -> str:
         r.capture(page, "06_boss_encounter.png")
         r.debug_jump(page, "fake_victory")
         r.require_element(page, ("hud-fake-victory",), "Fake VICTORY glitch overlay", timeout_ms=2000)
+        r.wait_raf(page, frames=2)
+        r.capture(page, "13_fake_victory.png")
         v = mon.violations()
         if v:
             raise AssertionError("; ".join(v))
@@ -2182,10 +2191,15 @@ def t4_03_replay_roundtrip_tamper(r: Runner) -> str:
     ctx, page, mon = r.open_session()
     try:
         r.start_standard_run(page)
-        r.hold_key(page, "d", 250)
-        r.aim_and_fire(page, 870, 350, ms=220)
-        r.debug_jump(page, "summary_victory")
-        r.require_element(page, ("screen-summary",), "Summary screen")
+        # Authentic diagonal movement + mouse aim + fire without debug_jump mutating state.
+        page.keyboard.down("d")
+        page.keyboard.down("s")
+        page.wait_for_timeout(190)
+        page.keyboard.up("s")
+        page.keyboard.up("d")
+        r.aim_and_fire(page, 870, 350, ms=240)
+        r.click_required(page, ("btn-pause",), "Pause button", text_pattern=r"pause|tạm dừng")
+        r.require_element(page, ("screen-pause",), "Pause screen", timeout_ms=2000)
         r.click_required(page, ("btn-quit-title",), "Quit to title", text_pattern=r"title|menu|trang chủ")
         r.click_required(page, ("btn-replay",), "Replay button", text_pattern=r"replay|xem lại")
         r.click_required(page, ("replay-export-btn",), "Export replay", text_pattern=r"export|xuất")
@@ -2194,8 +2208,8 @@ def t4_03_replay_roundtrip_tamper(r: Runner) -> str:
         if not clean_json:
             raise AssertionError("Empty exported replay")
         r.click_required(page, ("replay-verify-btn",), "Verify clean replay", text_pattern=r"verify|kiểm")
-        status_clean = r.require_element(page, ("replay-status",), "Replay status").inner_text().upper()
-        if "VALID" not in status_clean or "INVALID" in status_clean:
+        status_clean = r.require_element(page, ("replay-status",), "Replay status").inner_text().upper().strip()
+        if not re.match(r"^VALID\b", status_clean) or status_clean.startswith("INVALID"):
             raise AssertionError(f"Clean replay failed verify: {status_clean}")
 
         # Tamper JSON hash / score / seed
@@ -2217,8 +2231,8 @@ def t4_03_replay_roundtrip_tamper(r: Runner) -> str:
         ta.fill(clean_json)
         r.click_required(page, ("replay-import-btn",), "Re-import clean replay", text_pattern=r"import|nhập")
         r.click_required(page, ("replay-verify-btn",), "Verify restored replay", text_pattern=r"verify|kiểm")
-        status_ok2 = r.require_element(page, ("replay-status",), "Replay status").inner_text().upper()
-        if "VALID" not in status_ok2 or "INVALID" in status_ok2:
+        status_ok2 = r.require_element(page, ("replay-status",), "Replay status").inner_text().upper().strip()
+        if not re.match(r"^VALID\b", status_ok2) or status_ok2.startswith("INVALID"):
             raise AssertionError(f"Restored clean replay failed verify: {status_ok2}")
         v = mon.violations()
         if v:

@@ -21,7 +21,7 @@ export function fnv1aHash(str: string): string {
  * Derive a stable unsigned 32-bit seed from a UTC date string (e.g. "2026-12-30").
  */
 export function dailySeed(utcDateStr: string): number {
-  const normalized = utcDateStr.trim().slice(0, 10);
+  const normalized = Array.from(utcDateStr.trim()).slice(0, 10).join('');
   const hex = fnv1aHash(`ship-or-rot-daily:${normalized}`);
   const parsed = parseInt(hex, 16) >>> 0;
   return parsed === 0 ? 0x9e3779b9 : parsed;
@@ -93,6 +93,7 @@ export class SeededRng {
  * Quantize floats cleanly so -0 and microscopic sub-ulp rounding differences
  * never perturb replay hashes while real gameplay divergence changes the hash immediately.
  */
+// shortcut: 100x fixed-point float rounding in replay digest; upgrade to IEEE-754 hex bytes if sub-0.01 physics drift ever matters
 function q(n: number): number {
   if (!Number.isFinite(n)) return -999999999;
   const rounded = Math.round(n * 100);
@@ -128,6 +129,7 @@ export function hashGameState(state: GameState): string {
     state.duoUltPhase,
     state.ultracaveActive ? 1 : 0,
     state.pagerAlarmActive ? 1 : 0,
+    q(state.swapCooldown ?? 0),
     q(state.core.hp),
     q(state.core.shieldHp),
     state.core.sockets.map((s) => `${s.slot}:${s.kind ?? '-'}:${s.level}:${q(s.cooldown)}`).join(','),

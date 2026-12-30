@@ -115,12 +115,32 @@ function nowSeconds(): number {
   return Date.now() * 0.001;
 }
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
 function clampUnitVec(x: number, y: number): Vec2 {
-  const vx = Number.isFinite(x) ? x : 0;
-  const vy = Number.isFinite(y) ? y : 0;
+  const vx = Number.isFinite(x) ? clamp(x, -1, 1) : 0;
+  const vy = Number.isFinite(y) ? clamp(y, -1, 1) : 0;
   const mag = Math.hypot(vx, vy);
   if (mag <= 1) return { x: vx, y: vy };
   return { x: vx / mag, y: vy / mag };
+}
+
+/**
+ * Matches `packInputToken` quantization in src/core/simulation.ts bit-for-bit
+ * so live gameplay frames and decoded RLE replay frames are identical.
+ */
+export function quantizeMoveAxis(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const q = Math.round(clamp(value, -1, 1) * 100) / 100;
+  return q === 0 ? 0 : q;
+}
+
+export function quantizeAimCoord(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const q = Math.round(clamp(value, -2000, 2000));
+  return q === 0 ? 0 : q;
 }
 
 function applyDeadzone(value: number, dz: number = GAMEPAD_DEADZONE): number {
@@ -223,10 +243,28 @@ export class InputManager {
 
   setTouchState(t: Partial<TouchInputState>): void {
     const now = nowSeconds();
-    if (t.moveX !== undefined && Number.isFinite(t.moveX)) this.touchState.moveX = t.moveX;
-    if (t.moveY !== undefined && Number.isFinite(t.moveY)) this.touchState.moveY = t.moveY;
-    if (t.aimX !== undefined && Number.isFinite(t.aimX)) this.touchState.aimX = t.aimX;
-    if (t.aimY !== undefined && Number.isFinite(t.aimY)) this.touchState.aimY = t.aimY;
+    if (t.moveX !== undefined) {
+      this.touchState.moveX = Number.isFinite(t.moveX) ? clamp(t.moveX, -1, 1) : 0;
+    }
+    if (t.moveY !== undefined) {
+      this.touchState.moveY = Number.isFinite(t.moveY) ? clamp(t.moveY, -1, 1) : 0;
+    }
+    if (t.aimX !== undefined) {
+      this.touchState.aimX = Number.isFinite(t.aimX) ? clamp(t.aimX, -1, 1) : 0;
+    }
+    if (t.aimY !== undefined) {
+      this.touchState.aimY = Number.isFinite(t.aimY) ? clamp(t.aimY, -1, 1) : 0;
+    }
+    if (t.aimX !== undefined || t.aimY !== undefined) {
+      const normAim = clampUnitVec(this.touchState.aimX, this.touchState.aimY);
+      this.touchState.aimX = normAim.x;
+      this.touchState.aimY = normAim.y;
+    }
+    if (t.moveX !== undefined || t.moveY !== undefined) {
+      const normMove = clampUnitVec(this.touchState.moveX, this.touchState.moveY);
+      this.touchState.moveX = normMove.x;
+      this.touchState.moveY = normMove.y;
+    }
     if (t.aimActive !== undefined) this.touchState.aimActive = Boolean(t.aimActive);
     if (t.fire !== undefined) this.touchState.fire = Boolean(t.fire);
     if (t.altSkill) {
@@ -284,8 +322,8 @@ export class InputManager {
         tick,
         moveX: 0,
         moveY: 0,
-        aimX: heroWorldPos.x + this.lastFacingX * 180,
-        aimY: heroWorldPos.y + this.lastFacingY * 180,
+        aimX: quantizeAimCoord(heroWorldPos.x + this.lastFacingX * 180),
+        aimY: quantizeAimCoord(heroWorldPos.y + this.lastFacingY * 180),
         fire: false,
         altSkill: false,
         swap: false,
@@ -331,12 +369,17 @@ export class InputManager {
     let aimX = heroWorldPos.x + this.lastFacingX * 180;
     let aimY = heroWorldPos.y + this.lastFacingY * 180;
 
-    if (this.touchState.aimActive && (Math.abs(this.touchState.aimX) > 0.05 || Math.abs(this.touchState.aimY) > 0.05)) {
-      aimX = heroWorldPos.x + this.touchState.aimX * 260;
-      aimY = heroWorldPos.y + this.touchState.aimY * 260;
+    if (
+      this.touchState.aimActive &&
+      (Math.abs(this.touchState.aimX) > 0.05 || Math.abs(this.touchState.aimY) > 0.05)
+    ) {
+      const clampedTouchAim = clampUnitVec(this.touchState.aimX, this.touchState.aimY);
+      aimX = heroWorldPos.x + clampedTouchAim.x * 260;
+      aimY = heroWorldPos.y + clampedTouchAim.y * 260;
     } else if (gpAimActive) {
-      aimX = heroWorldPos.x + gpAimX * 260;
-      aimY = heroWorldPos.y + gpAimY * 260;
+      const clampedGpAim = clampUnitVec(gpAimX, gpAimY);
+      aimX = heroWorldPos.x + clampedGpAim.x * 260;
+      aimY = heroWorldPos.y + clampedGpAim.y * 260;
     } else if (this.settings.mouseAim && this.mouseMoved) {
       const rect = this.canvas.getBoundingClientRect();
       const sx = this.mouseClientX - rect.left;
@@ -360,14 +403,15 @@ export class InputManager {
     this.touchState.altSkill = false;
     this.touchState.ult = false;
 
-    const fire = Boolean(this.settings.autoFire || this.mouseDownLeft || this.touchState.fire || gpFire);
+    // Keep autoFire separate from manual `fire` so simulation auto-aim runs when LMB/touch/RT is released.
+    const fire = Boolean(this.mouseDownLeft || this.touchState.fire || gpFire);
 
     return {
       tick,
-      moveX: move.x,
-      moveY: move.y,
-      aimX,
-      aimY,
+      moveX: quantizeMoveAxis(move.x),
+      moveY: quantizeMoveAxis(move.y),
+      aimX: quantizeAimCoord(aimX),
+      aimY: quantizeAimCoord(aimY),
       fire,
       altSkill,
       swap,
@@ -517,6 +561,9 @@ export class InputManager {
     } catch {
       return empty;
     }
+    if (!pads || typeof pads.length !== 'number') {
+      return empty;
+    }
 
     let pad: Gamepad | null = null;
     for (let i = 0; i < pads.length; i++) {
@@ -527,13 +574,16 @@ export class InputManager {
     }
     if (!pad) return empty;
 
-    const moveX = applyDeadzone(pad.axes[0] ?? 0);
-    const moveY = applyDeadzone(pad.axes[1] ?? 0);
-    const aimX = applyDeadzone(pad.axes[2] ?? 0);
-    const aimY = applyDeadzone(pad.axes[3] ?? 0);
+    const axes = Array.isArray(pad.axes) ? pad.axes : [];
+    const buttons = Array.isArray(pad.buttons) ? pad.buttons : [];
+
+    const moveX = applyDeadzone(axes[0] ?? 0);
+    const moveY = applyDeadzone(axes[1] ?? 0);
+    const aimX = applyDeadzone(axes[2] ?? 0);
+    const aimY = applyDeadzone(axes[3] ?? 0);
     const aimActive = Math.hypot(aimX, aimY) > 0.12;
 
-    const pressed = pad.buttons.map((b) => Boolean(b?.pressed || b?.value > 0.5));
+    const pressed = buttons.map((b) => Boolean(b?.pressed || (typeof b?.value === 'number' && b.value > 0.5)));
     const edge = (idx: number): boolean => Boolean(pressed[idx] && !this.prevGamepadButtons[idx]);
 
     if (edge(0) || edge(4)) pushActionBuffer(this.actionBuffer, 'swap', nowSec);

@@ -31,6 +31,7 @@ import {
   HERO_DASH_IFRAMES,
   HERO_DASH_SPEED_MULT,
   HERO_HITBOX_MIN_DIST_FROM_CORE,
+  HERO_SWAP_COOLDOWN,
   HERO_SWAP_IFRAMES,
   LINTED_DURATION_SEC,
   MAX_BEAMS,
@@ -199,6 +200,7 @@ export class SpatialHash<T extends { id: number; pos: Vec2; radius: number }> {
   }
 }
 
+// shortcut: single module-level SpatialHash cache avoids per-tick GC; switch to per-state pool if parallel simulations run concurrently
 const enemyGrid = new SpatialHash<Enemy>(SPATIAL_CELL_SIZE);
 
 export function rebuildEnemyGrid(state: GameState): SpatialHash<Enemy> {
@@ -900,15 +902,23 @@ export function updateDebtLedger(
     if (entry.resolved) continue;
     entry.remainingSec -= dt * rotFast;
     if (entry.remainingSec <= 0) {
+      const targetHero = state.heroes[state.activeHero];
+      // Defer rot while non-playing or during Duo Ult so stats match actual HP lost.
+      if (state.phase !== 'playing' || state.duoUltPhase !== 0 || !targetHero.alive) {
+        entry.remainingSec = 0.01;
+        pending += entry.amount;
+        keep.push(entry);
+        continue;
+      }
       entry.noTrigger = true;
       state.debt.noTriggerCount += 1;
       state.stats.debtRotTriggered += 1;
       const rotDmg = Math.max(4, Math.round(entry.amount * 1.15));
-      state.debt.rotDamageTaken += rotDmg;
-      events.push({ type: 'DEBT_ROT', pos: { ...entry.pos }, amount: rotDmg, id: entry.id });
+      // Bypass invulnTimer so simultaneous expiries deal cumulative honest damage.
+      const dealt = applyDamageToHero(state, targetHero, rotDmg, entry.pos, rng, events, true, true);
+      state.debt.rotDamageTaken += dealt;
+      events.push({ type: 'DEBT_ROT', pos: { ...entry.pos }, amount: dealt, id: entry.id });
       emitBark(state, 'debt_rot', 'ponytail', events);
-      const hero = state.heroes[state.activeHero];
-      applyDamageToHero(state, hero, rotDmg, entry.pos, rng, events, true);
       continue;
     }
     pending += entry.amount;
@@ -929,6 +939,7 @@ export interface DamageOpts {
   colorRole: ColorRole;
   crit?: boolean;
   ignoreArmor?: boolean;
+  ignoreInvuln?: boolean;
   isLinter?: boolean;
   isStdlib?: boolean;
   isCompression?: boolean;
@@ -972,11 +983,11 @@ function handleEnemyDeath(
     state.stats.mimicsDefeated += 1;
   }
 
-  // Review chain reaction on bug-stamped / root-node death
+  // Review chain reaction on bug-stamped enemies, or any reviewed sigil with evo_review_swarm.
   if (
     !opts.fromShatter &&
-    (enemy.sigil === 'bug' || state.acquiredEvolutions.includes('evo_review_swarm')) &&
-    enemy.sigil === 'bug'
+    (enemy.sigil === 'bug' ||
+      (enemy.sigil !== 'none' && state.acquiredEvolutions.includes('evo_review_swarm')))
   ) {
     applyReviewChain(state, enemy, rng, events);
   }
@@ -1030,7 +1041,7 @@ export function applyDamageToEnemy(
   rng: SeededRng,
   events: GameEvent[],
 ): boolean {
-  if (enemy.hp <= 0 || !Number.isFinite(rawDmg)) return false;
+  if (enemy.hp <= 0 || !Number.isFinite(rawDmg) || rawDmg <= 0) return false;
 
   // Dead-Code Phantom stealth mitigates glancing hits if not revealed.
   if (enemy.kind === 'dead_code_phantom' && !enemy.revealed && !opts.isLinter && !opts.ignoreArmor) {
@@ -1079,15 +1090,15 @@ export function applyDamageToEnemy(
     dmg = enemy.hp + 1;
   }
 
-  const dealt = Math.max(0, Math.round(dmg));
+  const dealt = Math.max(0, Math.round(safeNum(dmg, 0)));
   enemy.hp -= dealt;
   enemy.hitFlash = 0.12;
   state.stats.damageDealt += dealt;
 
   if (opts.knockback) {
     const resist = enemy.kind === 'boilerplate_golem' ? 0.25 : 1.0;
-    enemy.pos.x += opts.knockback.x * resist;
-    enemy.pos.y += opts.knockback.y * resist;
+    enemy.pos.x += safeNum(opts.knockback.x, 0) * resist;
+    enemy.pos.y += safeNum(opts.knockback.y, 0) * resist;
     clampToArena(enemy.pos, enemy.radius);
   }
 
@@ -1117,7 +1128,10 @@ export function applyDamageToBoss(
   rng: SeededRng,
   events: GameEvent[],
 ): boolean {
-  if (!boss.active || boss.defeated || boss.invulnTimer > 0) return false;
+  if (!Number.isFinite(rawDmg) || rawDmg <= 0) return false;
+  if (!boss.active || boss.defeated) return false;
+  const nativeDateBypass = Boolean(boss.vulnToNativeDate && opts.isNativeDate && opts.ignoreInvuln);
+  if (boss.invulnTimer > 0 && !nativeDateBypass) return false;
   if (boss.fakeVictoryTriggered && boss.fakeVictoryTimer > 0) return false;
 
   let dmg = rawDmg * getModeDef(state.mode).playerDamageMult;
@@ -1144,7 +1158,7 @@ export function applyDamageToBoss(
     dmg = Math.max(0, dmg - absorbed);
   }
 
-  const dealt = Math.max(1, Math.round(dmg));
+  const dealt = Math.max(1, Math.round(safeNum(dmg, 0)));
   boss.hp = Math.max(0, boss.hp - dealt);
   boss.hitFlash = 0.12;
   state.stats.damageDealt += dealt;
@@ -1161,7 +1175,7 @@ export function applyDamageToBoss(
     targetId: boss.id,
   });
 
-  // Check phase transitions
+  // Check phase transitions (sequential ifs so huge burst hits still trigger Phase 3 fake victory).
   const hpRatio = boss.hp / Math.max(1, boss.maxHp);
   if (boss.phase === 1 && hpRatio <= 0.66) {
     boss.phase = 2;
@@ -1184,7 +1198,8 @@ export function applyDamageToBoss(
     }
     events.push({ type: 'BOSS_PHASE', bossKind: boss.kind, phase: 2, pos: { ...boss.pos } });
     events.push({ type: 'SHAKE', intensity: 10, duration: 0.3 });
-  } else if (boss.phase === 2 && hpRatio <= 0.33) {
+  }
+  if (boss.phase === 2 && hpRatio <= 0.33) {
     boss.phase = 3;
     boss.invulnTimer = 0.7;
     boss.phaseTransitionTimer = 0.7;
@@ -1238,6 +1253,10 @@ export function applyDamageToBoss(
       events.push({ type: 'FAKE_VICTORY', active: false, pos: { ...boss.pos } });
       events.push({ type: 'PAGER_ALARM', active: false, intensity: 0 });
     }
+    if (boss.kind === 'spaghetti_leviathan') {
+      // Remove orphaned coupling lasers immediately once Leviathan falls.
+      state.hazards = state.hazards.filter((h) => !(h.owner === 'boss' && h.kind === 'coupling_laser'));
+    }
     state.hitstopTimer = Math.max(state.hitstopTimer, 0.14);
     events.push({ type: 'HITSTOP', duration: 0.14 });
     events.push({ type: 'SHAKE', intensity: 16, duration: 0.45 });
@@ -1256,22 +1275,27 @@ export function applyDamageToHero(
   rng: SeededRng,
   events: GameEvent[],
   bypassDebt = false,
-): void {
-  if (!hero.alive || hero.invulnTimer > 0 || state.duoUltPhase !== 0 || state.phase !== 'playing') {
-    if (hero.invulnTimer > 0) {
+  ignoreInvuln = false,
+): number {
+  if (!Number.isFinite(rawDmg) || rawDmg <= 0) return 0;
+  if (!hero.alive || (!ignoreInvuln && hero.invulnTimer > 0) || state.duoUltPhase !== 0 || state.phase !== 'playing') {
+    if (!ignoreInvuln && hero.invulnTimer > 0) {
       state.stats.boundaryBlocks += 1;
     }
-    return;
+    return 0;
   }
 
   let dmg = Math.max(1, Math.round(rawDmg));
-  if (getModeDef(state.mode).oneHitHazard && !bypassDebt) {
-    dmg = hero.hp;
+  const isOneHitHazard = Boolean(getModeDef(state.mode).oneHitHazard && !bypassDebt);
+  if (isOneHitHazard) {
+    dmg = Math.max(1, Math.round(hero.hp));
   }
 
   // Ponytail shortcut: debt ledger defers up to 50% of incoming damage into visible debt slots!
+  // One-hit hazard mode (/ponytail ultra) bypasses debt deferral so one-hit means one-hit.
   if (
     !bypassDebt &&
+    !isOneHitHazard &&
     hero.id === 'ponytail' &&
     state.debt.entries.length < state.debt.capacity &&
     dmg >= 8
@@ -1294,12 +1318,18 @@ export function applyDamageToHero(
     emitBark(state, 'debt_added', 'ponytail', events);
   }
 
+  const prevHp = hero.hp;
   hero.hp = Math.max(0, hero.hp - dmg);
+  const actualDmg = Math.max(0, prevHp - hero.hp);
   hero.hitFlash = 0.16;
-  hero.invulnTimer = 0.52;
-  state.stats.damageTaken += dmg;
-  events.push({ type: 'HIT', pos: { ...hero.pos }, amount: dmg, crit: false, colorRole: 'bug', targetId: 0 });
-  events.push({ type: 'SHAKE', intensity: 7, duration: 0.18, dir: normalize(hero.pos.x - sourcePos.x, hero.pos.y - sourcePos.y) });
+  if (!ignoreInvuln) {
+    hero.invulnTimer = 0.52;
+  }
+  state.stats.damageTaken += actualDmg;
+  events.push({ type: 'HIT', pos: { ...hero.pos }, amount: actualDmg, crit: false, colorRole: 'bug', targetId: 0 });
+  const sx = safeNum(sourcePos?.x, hero.pos.x);
+  const sy = safeNum(sourcePos?.y, hero.pos.y);
+  events.push({ type: 'SHAKE', intensity: 7, duration: 0.18, dir: normalize(hero.pos.x - sx, hero.pos.y - sy) });
 
   const pct = (hero.hp / Math.max(1, hero.maxHp)) * 100;
   if (pct <= PAGER_ALARM_HERO_PCT && hero.hp > 0) {
@@ -1336,6 +1366,7 @@ export function applyDamageToHero(
       hero.invulnTimer = 1.2;
     }
   }
+  return actualDmg;
 }
 
 export function applyDamageToCore(
@@ -1344,6 +1375,7 @@ export function applyDamageToCore(
   rng: SeededRng,
   events: GameEvent[],
 ): void {
+  if (!Number.isFinite(rawDmg) || rawDmg <= 0) return;
   if (state.phase !== 'playing' || state.duoUltPhase !== 0) return;
   let dmg = Math.max(1, Math.round(rawDmg));
   if (state.core.shieldHp > 0) {
@@ -1839,6 +1871,8 @@ export function performTagSwap(
   events: GameEvent[],
   silentIfDead = false,
 ): void {
+  if (!silentIfDead && (state.swapCooldown ?? 0) > 0) return;
+
   const fromId = state.activeHero;
   const order: HeroId[] = state.megacaveUnlocked
     ? ['ponytail', 'caveman', 'megacave']
@@ -1870,6 +1904,9 @@ export function performTagSwap(
   toHero.active = true;
   state.activeHero = toId;
   state.swapFlashTimer = 0.2;
+  if (!silentIfDead) {
+    state.swapCooldown = HERO_SWAP_COOLDOWN;
+  }
   state.stats.swapsPerformed += 1;
 
   // Tag-Assist Finisher on swap!
@@ -2495,28 +2532,72 @@ export function updatePickups(
           applyCompression(state, e, 0.45, events);
         }
       } else if (k.kind === 'native_date') {
-        // Fires native <input type="date"> shot straight at Calendar boss (or nearest enemy)!
-        const target = state.boss && state.boss.active ? state.boss.pos : findNearestEnemy(state, hero.pos, 700)?.pos ?? { x: hero.pos.x + 120, y: hero.pos.y };
-        const dir = normalize(target.x - hero.pos.x, target.y - hero.pos.y);
-        spawnBeam(state, hero.pos, target, 'native_date', 'emerald', 10, 0.35, events);
-        spawnProjectile(state, {
-          owner: 'player',
-          heroSource: 'ponytail',
-          kind: 'native_date_shot',
-          pos: { ...hero.pos },
-          vel: { x: dir.x * 1100, y: dir.y * 1100 },
-          radius: 18,
-          damage: 240,
-          life: 1.2,
-          pierce: 8,
-          colorRole: 'emerald',
-          isStdlib: true,
-          isNativeDate: true,
-        });
+        // Fires native <input type="date"> directly at Calendar boss (or nearest enemy) so cap/mobs/spawn-invuln never drop it!
+        const nearest = findNearestEnemy(state, hero.pos, 700);
+        const targetBoss = state.boss && state.boss.active && !state.boss.defeated ? state.boss : null;
+        const targetPos = targetBoss ? targetBoss.pos : nearest?.pos ?? { x: hero.pos.x + 120, y: hero.pos.y };
+        const dir = normalize(targetPos.x - hero.pos.x, targetPos.y - hero.pos.y);
+        spawnBeam(state, hero.pos, targetPos, 'native_date', 'emerald', 10, 0.35, events);
+        if (targetBoss && targetBoss.kind === 'calendar_335') {
+          applyDamageToBoss(
+            state,
+            targetBoss,
+            240,
+            {
+              owner: 'player',
+              heroSource: 'ponytail',
+              colorRole: 'emerald',
+              isStdlib: true,
+              isNativeDate: true,
+              ignoreArmor: true,
+              ignoreInvuln: true,
+            },
+            rng,
+            events,
+          );
+        } else {
+          const shot = spawnProjectile(state, {
+            owner: 'player',
+            heroSource: 'ponytail',
+            kind: 'native_date_shot',
+            pos: { ...hero.pos },
+            vel: { x: dir.x * 1100, y: dir.y * 1100 },
+            radius: 18,
+            damage: 240,
+            life: 1.2,
+            pierce: 16,
+            colorRole: 'emerald',
+            isStdlib: true,
+            isNativeDate: true,
+          });
+          if (!shot) {
+            if (targetBoss) {
+              applyDamageToBoss(
+                state,
+                targetBoss,
+                240,
+                { owner: 'player', heroSource: 'ponytail', colorRole: 'emerald', isStdlib: true, isNativeDate: true },
+                rng,
+                events,
+              );
+            } else if (nearest) {
+              applyDamageToEnemy(
+                state,
+                nearest,
+                240,
+                { owner: 'player', heroSource: 'ponytail', colorRole: 'emerald', isStdlib: true, isNativeDate: true },
+                rng,
+                events,
+              );
+            }
+          }
+        }
       } else if (k.kind === 'exit_orb') {
-        const target = state.boss && state.boss.active ? state.boss.pos : { x: 0, y: 0 };
+        const targetBoss = state.boss && state.boss.active && !state.boss.defeated ? state.boss : null;
+        const target = targetBoss ? targetBoss.pos : { x: 0, y: 0 };
         const dir = normalize(target.x - hero.pos.x, target.y - hero.pos.y);
-        spawnProjectile(state, {
+        spawnBeam(state, hero.pos, target, 'gold_liner', 'gold', 8, 0.3, events);
+        const shot = spawnProjectile(state, {
           owner: 'player',
           heroSource: hero.id,
           kind: 'exit_bolt',
@@ -2525,11 +2606,21 @@ export function updatePickups(
           radius: 14,
           damage: 260,
           life: 1.2,
-          pierce: 5,
+          pierce: 16,
           colorRole: 'gold',
           isExitCondition: true,
           isStdlib: true,
         });
+        if (!shot && targetBoss) {
+          applyDamageToBoss(
+            state,
+            targetBoss,
+            260,
+            { owner: 'player', heroSource: hero.id, colorRole: 'gold', isExitCondition: true, isStdlib: true },
+            rng,
+            events,
+          );
+        }
       } else if (k.kind === 'commit_shard') {
         state.commitsEarned += k.value;
       }
@@ -2616,13 +2707,18 @@ export function updateHazards(
       }
     } else if (h.owner === 'enemy' || h.owner === 'boss') {
       if (h.kind === 'o_n2_wave' || h.kind === 'hedging_ring') {
-        h.radius += 28;
+        // shortcut: fixed 480px ring ceiling keeps wave visuals inside arena bounds; raise if arena dimensions grow
+        h.radius = Math.min(480, h.radius + 28);
         const inner = Math.max(0, h.radius - 26);
         const hd = dist(hero.pos, h.pos);
         if (hd <= h.radius && hd >= inner) {
           applyDamageToHero(state, hero, h.damage, h.pos, rng, events);
         }
       } else if (h.kind === 'coupling_laser' && h.endPos) {
+        if (state.boss && state.boss.kind === 'spaghetti_leviathan' && state.boss.defeated) {
+          state.hazards.splice(i, 1);
+          continue;
+        }
         const seg = normalize(h.endPos.x - h.pos.x, h.endPos.y - h.pos.y);
         const len = dist(h.pos, h.endPos);
         const rx = hero.pos.x - h.pos.x;
@@ -2941,7 +3037,7 @@ export function updateBoss(
     b.attackTimer = Math.max(1.1, 2.1 - b.phase * 0.25);
     if (b.attackIndex % 2 === 0) {
       // Crossing coupling_laser!
-      const end = { x: hero.pos.x + rng.range(-80, 80), y: hero.pos.y + rng.range(-80, 80) };
+      const end = clampToArena({ x: hero.pos.x + rng.range(-80, 80), y: hero.pos.y + rng.range(-80, 80) }, 12);
       spawnHazard(state, {
         kind: 'coupling_laser',
         owner: 'boss',

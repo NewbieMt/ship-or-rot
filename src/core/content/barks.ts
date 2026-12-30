@@ -132,7 +132,7 @@ const DICT: Record<string, LocalizedEntry> = {
     'Hard mode. 1-hit hazard. No dep pickup.',
     '1-hit. No dep.',
     '一擊即亡，禁賴。',
-    'Codebase nợ mày máu. Trúng nguy hiểm chết ngay, cấm nhặt dep.',
+    'Codebase làm bạn trả giá. Đòn nguy hiểm hạ gục ngay, cấm nhặt dep.',
     'Khó. 1 hit chết. Không dep.',
     '1 hit. Cấm dep.',
     '一擊即亡，禁賴。',
@@ -345,7 +345,7 @@ const DICT: Record<string, LocalizedEntry> = {
   'ach.clean_ledger.name': allVoices('Clean Ledger', 'Sổ Sạch'),
   'ach.clean_ledger.desc': allVoices('Resolve 5 shortcut: debts with 0 no-trigger rot.', 'Giải quyết 5 nợ shortcut: không bị thối.'),
   'ach.no_me_think.name': allVoices('No me think', 'Không "me think"'),
-  'ach.no_me_think.desc': allVoices('Finish in caveman/ultracave mode with no combo drop.', 'Hoàn thành chế độ caveman/ultracave không rớt combo.'),
+  'ach.no_me_think.desc': allVoices('Finish using caveman/ultracave voice with no combo drop.', 'Hoàn thành với giọng caveman/ultracave không rớt combo.'),
   'ach.fail_closed_control.name': allVoices('Fail-Closed Control', 'Kiểm Soát Đóng Chặt'),
   'ach.fail_closed_control.desc': allVoices('Defeat a Hallucination Mimic without touching a fake pickup.', 'Diệt Mimic mà không chạm đồ giả.'),
   'ach.read_every_caller.name': allVoices('Read Every Caller', 'Đọc Mọi Caller'),
@@ -451,7 +451,7 @@ const BARKS: Record<BarkKey, Record<HeroId, LocalizedEntry[]>> = {
         'Lên bậc rồi! Dùng thư viện chuẩn thay vì cài thêm.',
         'Lên bậc. Dùng stdlib. Bỏ dep.',
         'Lên bậc. Stdlib.',
-        '升第三階。用標準庫。',
+        '升階。用標準庫。',
       ),
     ],
     caveman: [
@@ -519,11 +519,11 @@ const BARKS: Record<BarkKey, Record<HeroId, LocalizedEntry[]>> = {
         'Warning: your health is critically low. Dodge the next hit!',
         'HP low. Swap or dodge. Do not die.',
         'Low HP. Swap.',
-        '血危十二，速避！',
+        '血危，速避！',
         'Cảnh báo: máu thấp lắm rồi! Né hoặc đổi tướng!',
         'Máu thấp. Đổi hoặc né. Đừng chết.',
         'Thấp. Đổi.',
-        '血危十二，速避！',
+        '血危，速避！',
       ),
     ],
     megacave: [allVoices('血危，速避！', '血危，速避！')],
@@ -677,12 +677,12 @@ function humanizeFallback(key: string): string {
 }
 
 export function t(key: string, lang: Lang, voice: VoiceMode): string {
-  const entry = DICT[key];
-  if (!entry) {
-    return humanizeFallback(key);
+  if (typeof key !== 'string' || !Object.hasOwn(DICT, key)) {
+    return humanizeFallback(String(key ?? ''));
   }
-  const byLang = entry[lang] ?? entry.en;
-  return byLang[voice] ?? byLang.normal ?? humanizeFallback(key);
+  const entry = DICT[key];
+  const byLang = Object.hasOwn(entry, lang) ? entry[lang] : entry.en;
+  return (Object.hasOwn(byLang, voice) ? byLang[voice] : byLang.normal) ?? humanizeFallback(key);
 }
 
 export function getBark(
@@ -692,11 +692,14 @@ export function getBark(
   voice: VoiceMode,
   idx = 0,
 ): string {
+  if (typeof event !== 'string' || !Object.hasOwn(BARKS, event)) {
+    return humanizeFallback(String(event ?? ''));
+  }
   const byHero = BARKS[event];
-  if (!byHero) return humanizeFallback(event);
-  const pool = byHero[hero] ?? byHero.ponytail;
+  const pool = (Object.hasOwn(byHero, hero) ? byHero[hero] : undefined) ?? byHero.ponytail;
   if (!pool || pool.length === 0) return humanizeFallback(event);
-  const entry = pool[Math.abs(idx) % pool.length];
-  const byLang = entry[lang] ?? entry.en;
-  return byLang[voice] ?? byLang.normal;
+  const safeIdx = Number.isFinite(idx) ? Math.floor(Math.abs(idx)) : 0;
+  const entry = pool[safeIdx % pool.length];
+  const byLang = Object.hasOwn(entry, lang) ? entry[lang] : entry.en;
+  return (Object.hasOwn(byLang, voice) ? byLang[voice] : byLang.normal) ?? humanizeFallback(event);
 }

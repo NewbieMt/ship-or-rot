@@ -208,6 +208,7 @@ export function createInitialState(config: SeedConfig): GameState {
     screenFlashTimer: 0,
     screenFlashColor: '#FFFFFF',
     swapFlashTimer: 0,
+    swapCooldown: 0,
 
     duoUltTimer: 0,
     duoUltPhase: 0,
@@ -441,9 +442,10 @@ function updateWaveSpawning(state: GameState, dt: number, rng: SeededRng, events
 // Main Simulation Step
 // ---------------------------------------------------------------------------
 
-export function step(state: GameState, input: InputFrame, dt: number): GameEvent[] {
+export function step(state: GameState, rawInput: InputFrame, dt: number): GameEvent[] {
   const events: GameEvent[] = [];
   const stepDt = clamp(safeNum(dt, FIXED_DT), 0, 0.05);
+  const input = quantizeInputFrame(rawInput);
   const rng = new SeededRng(state.rngState);
 
   // Decay transient UI/bark/flash timers even during draft/hitstop.
@@ -453,6 +455,7 @@ export function step(state: GameState, input: InputFrame, dt: number): GameEvent
   }
   if (state.screenFlashTimer > 0) state.screenFlashTimer = Math.max(0, state.screenFlashTimer - stepDt);
   if (state.swapFlashTimer > 0) state.swapFlashTimer = Math.max(0, state.swapFlashTimer - stepDt);
+  if ((state.swapCooldown ?? 0) > 0) state.swapCooldown = Math.max(0, (state.swapCooldown ?? 0) - stepDt);
   if (state.core.hitFlash > 0) state.core.hitFlash = Math.max(0, state.core.hitFlash - stepDt);
   if (state.pixelModeTimer > 0) state.pixelModeTimer = Math.max(0, state.pixelModeTimer - stepDt);
   if (state.ultracaveTimer > 0) {
@@ -462,13 +465,18 @@ export function step(state: GameState, input: InputFrame, dt: number): GameEvent
 
   // Handle draft pick if paused on draft screen.
   if (state.phase === 'draft') {
-    if (input.draftPick >= 1 && input.draftPick <= 3 && state.pendingDraftCards.length > 0) {
+    if (
+      (input.draftPick === 1 || input.draftPick === 2 || input.draftPick === 3) &&
+      state.pendingDraftCards.length > 0
+    ) {
       const idx = Math.min(state.pendingDraftCards.length - 1, input.draftPick - 1);
       const picked = state.pendingDraftCards[idx];
-      applyUpgradeCard(state, picked, rng, events);
-      state.pendingDraftCards = [];
-      state.draftsCompleted += 1;
-      state.phase = 'playing';
+      if (picked) {
+        applyUpgradeCard(state, picked, rng, events);
+        state.pendingDraftCards = [];
+        state.draftsCompleted += 1;
+        state.phase = 'playing';
+      }
       state.rngState = rng.getState();
     }
     return events;
@@ -551,7 +559,7 @@ export function step(state: GameState, input: InputFrame, dt: number): GameEvent
       return events;
     }
   }
-  if (state.inputBuffer.swapTimer > 0) {
+  if (state.inputBuffer.swapTimer > 0 && (state.swapCooldown ?? 0) <= 0) {
     performTagSwap(state, undefined, rng, events);
     state.inputBuffer.swapTimer = 0;
   }
@@ -758,23 +766,57 @@ export function computeBotInput(state: GameState, style: BotStyle = 'balanced'):
 // RLE Replay Encoder / Decoder & Verifier
 // ---------------------------------------------------------------------------
 
+// shortcut: 60k frame (~16.7min@60Hz) and 512KB RLE caps bound memory/verify latency; upgrade to chunked streaming replays for multi-hour Endless runs
 const MAX_REPLAY_FRAMES = 60_000;
 const MAX_RLE_LENGTH = 512_000;
+const VALID_METAHASH_RE = /^[0-9a-f]{8}$/i;
+const VALID_RLE_COUNT_RE = /^[1-9]\d*$/;
+const VALID_RLE_INT_RE = /^-?\d+$/;
+const VALID_HERO_IDS = new Set<HeroId>(['ponytail', 'caveman', 'megacave']);
+
+/**
+ * Canonical input quantization shared by step() and packInputToken()
+ * so live simulation and RLE-decoded replays remain bit-exact.
+ */
+export function quantizeInputFrame(frame: InputFrame): InputFrame {
+  const mx = Math.round(clamp(safeNum(frame.moveX, 0), -1, 1) * 100) / 100;
+  const my = Math.round(clamp(safeNum(frame.moveY, 0), -1, 1) * 100) / 100;
+  const ax = Math.round(clamp(safeNum(frame.aimX, 0), -2000, 2000));
+  const ay = Math.round(clamp(safeNum(frame.aimY, 0), -2000, 2000));
+  const draftPick: 0 | 1 | 2 | 3 =
+    frame.draftPick === 1 || frame.draftPick === 2 || frame.draftPick === 3
+      ? frame.draftPick
+      : 0;
+  return {
+    tick: Math.max(0, Math.floor(safeNum(frame.tick, 0))),
+    moveX: mx === 0 ? 0 : mx,
+    moveY: my === 0 ? 0 : my,
+    aimX: ax === 0 ? 0 : ax,
+    aimY: ay === 0 ? 0 : ay,
+    fire: Boolean(frame.fire),
+    altSkill: Boolean(frame.altSkill),
+    swap: Boolean(frame.swap),
+    dash: Boolean(frame.dash),
+    ult: Boolean(frame.ult),
+    draftPick,
+    autoFire: Boolean(frame.autoFire),
+  };
+}
 
 function packInputToken(f: InputFrame): string {
-  const mx = Math.round(clamp(safeNum(f.moveX, 0), -1, 1) * 100);
-  const my = Math.round(clamp(safeNum(f.moveY, 0), -1, 1) * 100);
-  const ax = Math.round(clamp(safeNum(f.aimX, 0), -2000, 2000));
-  const ay = Math.round(clamp(safeNum(f.aimY, 0), -2000, 2000));
+  const qf = quantizeInputFrame(f);
+  const mx = Math.round(qf.moveX * 100);
+  const my = Math.round(qf.moveY * 100);
+  const ax = qf.aimX;
+  const ay = qf.aimY;
   const bits =
-    (f.fire ? 1 : 0) |
-    (f.altSkill ? 2 : 0) |
-    (f.swap ? 4 : 0) |
-    (f.dash ? 8 : 0) |
-    (f.ult ? 16 : 0) |
-    (f.autoFire ? 32 : 0);
-  const draft = clamp(Math.round(f.draftPick), 0, 3);
-  return `${mx},${my},${ax},${ay},${bits},${draft}`;
+    (qf.fire ? 1 : 0) |
+    (qf.altSkill ? 2 : 0) |
+    (qf.swap ? 4 : 0) |
+    (qf.dash ? 8 : 0) |
+    (qf.ult ? 16 : 0) |
+    (qf.autoFire ? 32 : 0);
+  return `${mx},${my},${ax},${ay},${bits},${qf.draftPick}`;
 }
 
 export function encodeReplayRLE(inputs: readonly InputFrame[]): string {
@@ -797,7 +839,7 @@ export function encodeReplayRLE(inputs: readonly InputFrame[]): string {
 }
 
 export function decodeReplayRLE(rle: string): InputFrame[] {
-  if (typeof rle !== 'string' || rle.trim() === '' || rle.length > MAX_RLE_LENGTH) {
+  if (typeof rle !== 'string' || rle.length === 0 || rle.trim() === '' || rle.length > MAX_RLE_LENGTH) {
     return [];
   }
   const out: InputFrame[] = [];
@@ -805,12 +847,14 @@ export function decodeReplayRLE(rle: string): InputFrame[] {
   let tick = 0;
 
   for (const raw of parts) {
-    if (!raw) continue;
+    if (!raw) return [];
     let count = 1;
     let payload = raw;
     const starIdx = raw.indexOf('*');
-    if (starIdx > 0) {
-      const parsedCount = Number(raw.slice(0, starIdx));
+    if (starIdx !== -1) {
+      const countStr = raw.slice(0, starIdx);
+      if (!VALID_RLE_COUNT_RE.test(countStr)) return [];
+      const parsedCount = Number(countStr);
       if (!Number.isInteger(parsedCount) || parsedCount <= 0 || parsedCount > MAX_REPLAY_FRAMES) {
         return [];
       }
@@ -819,6 +863,9 @@ export function decodeReplayRLE(rle: string): InputFrame[] {
     }
     const fields = payload.split(',');
     if (fields.length !== 6) return [];
+    for (const fld of fields) {
+      if (!VALID_RLE_INT_RE.test(fld)) return [];
+    }
     const mx = Number(fields[0]);
     const my = Number(fields[1]);
     const ax = Number(fields[2]);
@@ -826,10 +873,18 @@ export function decodeReplayRLE(rle: string): InputFrame[] {
     const bits = Number(fields[4]);
     const draft = Number(fields[5]);
     if (
-      !Number.isFinite(mx) ||
-      !Number.isFinite(my) ||
-      !Number.isFinite(ax) ||
-      !Number.isFinite(ay) ||
+      !Number.isInteger(mx) ||
+      mx < -100 ||
+      mx > 100 ||
+      !Number.isInteger(my) ||
+      my < -100 ||
+      my > 100 ||
+      !Number.isInteger(ax) ||
+      ax < -2000 ||
+      ax > 2000 ||
+      !Number.isInteger(ay) ||
+      ay < -2000 ||
+      ay > 2000 ||
       !Number.isInteger(bits) ||
       bits < 0 ||
       bits > 63 ||
@@ -843,8 +898,8 @@ export function decodeReplayRLE(rle: string): InputFrame[] {
     for (let k = 0; k < count; k++) {
       out.push({
         tick: tick++,
-        moveX: clamp(mx / 100, -1, 1),
-        moveY: clamp(my / 100, -1, 1),
+        moveX: mx / 100,
+        moveY: my / 100,
         aimX: ax,
         aimY: ay,
         fire: Boolean(bits & 1),
@@ -868,8 +923,15 @@ export function verifyReplay(
     return { valid: false, computedHash: '00000000', finalScore: 0, finalTick: 0 };
   }
   const expectedMetaHash = computeMetaHash(metaBonuses);
-  if (replay.metaHash && replay.metaHash !== expectedMetaHash) {
+  if (
+    typeof replay.metaHash !== 'string' ||
+    !VALID_METAHASH_RE.test(replay.metaHash) ||
+    replay.metaHash.toLowerCase() !== expectedMetaHash.toLowerCase()
+  ) {
     return { valid: false, computedHash: 'meta_mismatch', finalScore: 0, finalTick: 0 };
+  }
+  if (replay.heroStart !== undefined && !VALID_HERO_IDS.has(replay.heroStart)) {
+    return { valid: false, computedHash: 'bad_hero', finalScore: 0, finalTick: 0 };
   }
   const frames = decodeReplayRLE(replay.rleInputs);
   if (frames.length === 0 && replay.finalTick > 0) {
@@ -879,6 +941,9 @@ export function verifyReplay(
     seed: replay.seed,
     mode: replay.mode,
     dateKey: replay.dateKey,
+    heroStart: replay.heroStart,
+    mutators: Array.isArray(replay.mutators) ? replay.mutators : undefined,
+    customModifiers: replay.megacaveMode ? { megacaveMode: true } : undefined,
     metaBonuses,
   });
   for (const f of frames) {

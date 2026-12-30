@@ -131,7 +131,8 @@ export function checkAchievementUnlocked(id: string, state: GameState, save: Met
     case '63_to_20':
       return s.waveCompressedHpRatio >= 0.65;
     case 'one_line_works':
-      return s.bossesKilled >= 1 && state.activeHero === 'ponytail' && state.heroes.ponytail.chargeReady;
+      // Solely awarded by combat.ts when a charged Ponytail One-Liner kills a boss (line 126 handles run unlocks).
+      return false;
     case 'zero_dependencies':
       return state.phase === 'victory' && s.depRelicsPicked === 0;
     case '3am_survivor':

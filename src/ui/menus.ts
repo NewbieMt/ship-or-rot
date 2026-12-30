@@ -10,6 +10,7 @@
  */
 
 import { MAX_LEADERBOARD_ENTRIES } from '../core/constants';
+import { formatAsciiGainReport } from '../core/meta';
 import type {
   AchievementDef,
   GameMode,
@@ -18,12 +19,13 @@ import type {
   MenuCallbacks,
   MenuContext,
   ModeDef,
-  RunSummary,
   UiScreen,
   UpgradeCard,
   VoiceMode,
 } from '../core/types';
 import { importReplayJson, validateCustomSeed } from '../platform/storage';
+
+export { formatAsciiGainReport };
 
 type VoiceSample = Record<Lang, Record<VoiceMode, string>>;
 
@@ -46,14 +48,14 @@ const MODE_LABELS: Record<GameMode, { en: string; vi: string; descEn: string; de
   standard: {
     en: 'Standard Run',
     vi: 'Chạy Chuẩn',
-    descEn: '/ponytail full · 3 biomes · 9 waves · final audit.',
-    descVi: '/ponytail full · 3 vùng · 9 đợt · kiểm toán cuối.',
+    descEn: '/ponytail full · 3 biomes · 10 waves · final audit.',
+    descVi: '/ponytail full · 3 vùng · 10 đợt · kiểm toán cuối.',
   },
   quota_burn: {
     en: 'Quota Burn',
     vi: 'Đốt Quota',
-    descEn: '50-minute tribute bonfire. Maximum throughput & glow.',
-    descVi: 'Lửa trại tri ân 50 phút. Đốt hết công suất.',
+    descEn: '5-minute bonfire tribute. Feed the Quota Furnace to 100%.',
+    descVi: 'Lửa trại tri ân 5 phút. Đốt lò Quota lên 100%.',
   },
   ponytail_ultra: {
     en: '/ponytail ultra',
@@ -64,8 +66,8 @@ const MODE_LABELS: Record<GameMode, { en: string; vi: string; descEn: string; de
   ultracave_blitz: {
     en: '/ultracave Blitz',
     vi: '/ultracave Blitz',
-    descEn: 'Hyper-fast waves. Caveman rage permanently hot.',
-    descVi: 'Sóng cực nhanh. Nộ Caveman luôn cháy rực.',
+    descEn: '3-minute hyper-fast waves. Caveman rage permanently hot.',
+    descVi: '3 phút sóng cực nhanh. Nộ Caveman luôn cháy rực.',
   },
   boss_rush: {
     en: 'Boss Rush (The Audit)',
@@ -111,8 +113,8 @@ const KNOWN_TEXT_HINTS: Array<{ match: RegExp; titleEn: string; titleVi: string;
     match: /63.*20|compress/i,
     titleEn: '63 → 20 Compression',
     titleVi: 'Nén 63 → 20',
-    descEn: 'Compress an enemy wave down below 32% HP with Caveman club.',
-    descVi: 'Nén HP đợt quái xuống còn dưới 32% bằng chùy Caveman.',
+    descEn: 'Compress an enemy wave by ≥65% (to ≤35% HP) with Caveman club.',
+    descVi: 'Nén HP đợt quái giảm ≥65% (còn ≤35% HP) bằng chùy Caveman.',
   },
   {
     match: /date|calendar|335/i,
@@ -126,7 +128,7 @@ const KNOWN_TEXT_HINTS: Array<{ match: RegExp; titleEn: string; titleVi: string;
     titleEn: 'Hydra Severed',
     titleVi: 'Chặt Đầu Hydra',
     descEn: 'Cauterize all redundant necks of the Bloat Hydra.',
-    descVi: 'Chặt và đốt hết mọi cổ thừa của Mãng xà Phình mã.',
+    descVi: 'Chặt và đốt hết mọi cổ thừa của Mãng Xà Phình To.',
   },
   {
     match: /leviathan/i,
@@ -213,39 +215,62 @@ function resolveCopy(
   return safeHumanize(rawKey, fallback);
 }
 
-function asciiBar(pct: number, width = 16): string {
-  const safe = Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
-  const filled = Math.round((safe / 100) * width);
-  return `${'█'.repeat(filled)}${'░'.repeat(Math.max(0, width - filled))}`;
-}
-
 function fmtNum(n: number): string {
   return (Number.isFinite(n) ? Math.floor(n) : 0).toLocaleString('en-US');
 }
 
-export function formatAsciiGainReport(summary: RunSummary, lang: Lang): string {
-  const quotaPct = summary.quotaTarget > 0 ? Math.min(100, (summary.quotaBurned / summary.quotaTarget) * 100) : 0;
-  const debtTotal = summary.debtResolved + summary.debtRotTriggered;
-  const debtPct = debtTotal > 0 ? (summary.debtResolved / debtTotal) * 100 : 100;
-  const title = lang === 'vi' ? '/ponytail-gain  ──  BÁO CÁO CHẠY' : '/ponytail-gain  ──  RUN REPORT';
-  const line = '────────────────────────────────────────';
-  const rows = [
-    [lang === 'vi' ? 'CẮT PHÌNH' : 'BLOAT CUT ', summary.bloatDeletedPct],
-    [lang === 'vi' ? 'TÁI DÙNG ' : 'CODE REUSE', summary.reusePct],
-    [lang === 'vi' ? 'UPTIME   ' : 'UPTIME    ', summary.coreUptimePct],
-    [lang === 'vi' ? 'ĐỐT QUOTA' : 'QUOTA BURN', quotaPct],
-    [lang === 'vi' ? 'TRẢ NỢ   ' : 'DEBT CLEAR', debtPct],
-  ] as const;
+function buildCalendarSvg(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '28');
+  svg.setAttribute('height', '28');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const rect = document.createElementNS(ns, 'rect');
+  rect.setAttribute('x', '3');
+  rect.setAttribute('y', '5');
+  rect.setAttribute('width', '18');
+  rect.setAttribute('height', '16');
+  rect.setAttribute('rx', '2');
+  const lineTop = document.createElementNS(ns, 'line');
+  lineTop.setAttribute('x1', '3');
+  lineTop.setAttribute('y1', '10');
+  lineTop.setAttribute('x2', '21');
+  lineTop.setAttribute('y2', '10');
+  const pinL = document.createElementNS(ns, 'line');
+  pinL.setAttribute('x1', '8');
+  pinL.setAttribute('y1', '2.5');
+  pinL.setAttribute('x2', '8');
+  pinL.setAttribute('y2', '6.5');
+  const pinR = document.createElementNS(ns, 'line');
+  pinR.setAttribute('x1', '16');
+  pinR.setAttribute('y1', '2.5');
+  pinR.setAttribute('x2', '16');
+  pinR.setAttribute('y2', '6.5');
+  const dot = document.createElementNS(ns, 'rect');
+  dot.setAttribute('x', '7.5');
+  dot.setAttribute('y', '13.5');
+  dot.setAttribute('width', '3.5');
+  dot.setAttribute('height', '3.5');
+  dot.setAttribute('fill', 'currentColor');
+  dot.setAttribute('stroke', 'none');
+  svg.append(rect, lineTop, pinL, pinR, dot);
+  return svg;
+}
 
-  const lines = [title, line];
-  for (const [lbl, val] of rows) {
-    const pct = Math.max(0, Math.min(100, Math.round(Number.isFinite(val) ? val : 0)));
-    lines.push(`${lbl}  ${asciiBar(pct, 16)} ${String(pct).padStart(3, ' ')}%`);
+function buildIconNode(icon: string, className: string, fallbackGlyph: string): HTMLDivElement {
+  const box = el('div', className);
+  if (icon === '📅') {
+    box.appendChild(buildCalendarSvg());
+  } else {
+    box.textContent = icon || fallbackGlyph;
   }
-  lines.push(line);
-  lines.push(`LOC: -${fmtNum(summary.linesDeleted)}   | RANK: ${summary.comboRank}`);
-  lines.push(`HASH: ${summary.finalHash || '00000000'} | SEED: ${summary.seed >>> 0}`);
-  return lines.join('\n');
+  return box;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -525,10 +550,15 @@ export class MenuController {
     for (const modeId of SELECTABLE_MODES) {
       const def = modeMap.get(modeId);
       const meta = MODE_LABELS[modeId];
-      const btn = mkBtn('', 'mode-card', `mode-${modeId}`, () => {
-        this.selectedMode = modeId;
-        updateSelectedStyles();
-      });
+      const btn = mkBtn(
+        '',
+        modeId === 'daily' ? 'mode-card mode-card-wide' : 'mode-card',
+        `mode-${modeId}`,
+        () => {
+          this.selectedMode = modeId;
+          updateSelectedStyles();
+        },
+      );
       const titleRow = el('div', 'mode-title-row');
       titleRow.appendChild(el('span', 'mode-name', undefined, meta[lang]));
       if (modeId === 'daily') {
@@ -559,8 +589,12 @@ export class MenuController {
         'megacave-title',
         undefined,
         ctx.save.megacaveUnlocked
-          ? '/megacave — 文言 Rune Form (UNLOCKED)'
-          : `/megacave — ${isVi ? 'Chưa mở khóa' : 'Locked (beat a boss / unlock)'}`,
+          ? isVi
+            ? '/megacave — Ấn ký 文言 (ĐÃ MỞ KHÓA)'
+            : '/megacave — 文言 Rune Form (UNLOCKED)'
+          : isVi
+            ? '/megacave — Chưa mở khóa (thắng Chế Độ Chuẩn hoặc đạt 50,000+ điểm)'
+            : '/megacave — Locked (clear Standard or score 50,000+)',
       ),
       el(
         'div',
@@ -593,7 +627,7 @@ export class MenuController {
       'label',
       'seed-label',
       undefined,
-      isVi ? 'SEED TÙY CHỌN (tùy chọn, 1–64 ký tự):' : 'CUSTOM SEED (optional, 1–64 chars):',
+      isVi ? 'SEED TÙY CHỌN (không bắt buộc, 1–64 ký tự):' : 'CUSTOM SEED (optional, 1–64 chars):',
     );
     const seedInput = el('input', 'terminal-input', 'input-custom-seed') as HTMLInputElement;
     seedInput.type = 'text';
@@ -721,7 +755,7 @@ export class MenuController {
       );
       topRow.append(keycap, badge);
 
-      const icon = el('div', 'draft-icon', undefined, card.icon || '◆');
+      const icon = buildIconNode(card.icon, 'draft-icon', '◆');
       const name = el(
         'div',
         'draft-name',
@@ -847,7 +881,9 @@ export class MenuController {
       const card = el('div', `ach-card ${unlocked ? 'is-unlocked' : 'is-locked'}`, 'achievement-item');
       card.setAttribute('data-achievement-id', ach.id);
 
-      const icon = el('div', 'ach-icon', undefined, unlocked ? ach.icon || '★' : ach.secret ? '?' : '○');
+      const icon = unlocked
+        ? buildIconNode(ach.icon, 'ach-icon', '★')
+        : el('div', 'ach-icon', undefined, ach.secret ? '?' : '○');
       const body = el('div', 'ach-body');
       const title = el(
         'div',
@@ -1295,7 +1331,7 @@ export class MenuController {
   // ---------------------------------------------------------------------------
   // Summary Screen w/ Literal /ponytail-gain ASCII Bar Scoreboard
   // ---------------------------------------------------------------------------
-  private renderSummary(ctx: MenuContext, lang: Lang, _voice: VoiceMode): HTMLElement {
+  private renderSummary(ctx: MenuContext, lang: Lang, voice: VoiceMode): HTMLElement {
     const isVi = lang === 'vi';
     const screen = el('section', 'menu-overlay menu-modal', 'screen-summary');
     const panel = el('div', 'menu-panel panel-wide summary-panel');
@@ -1336,13 +1372,24 @@ export class MenuController {
     panel.appendChild(kpiRow);
 
     if (summary) {
-      const pre = el('pre', 'ascii-gain-pre', 'summary-ascii-gain', formatAsciiGainReport(summary, lang));
+      const pre = el(
+        'pre',
+        'ascii-gain-pre',
+        'summary-ascii-gain',
+        formatAsciiGainReport(summary, lang, voice),
+      );
       panel.appendChild(pre);
 
       if (summary.achievementsUnlocked.length > 0) {
+        const achById = new Map<string, AchievementDef>();
+        for (const def of ctx.achievements) achById.set(def.id, def);
         const achRow = el('div', 'summary-achs');
         for (const id of summary.achievementsUnlocked) {
-          achRow.appendChild(el('span', 'ach-chip', undefined, `★ ${safeHumanize(id, id)}`));
+          const def = achById.get(id);
+          const label = def
+            ? resolveCopy(def.nameKey, lang, safeHumanize(id, id), id, 'title')
+            : resolveCopy(undefined, lang, safeHumanize(id, id), id, 'title');
+          achRow.appendChild(el('span', 'ach-chip', undefined, `★ ${label}`));
         }
         panel.appendChild(achRow);
       }

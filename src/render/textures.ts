@@ -21,10 +21,15 @@ export type GlowKind =
   | 'violet'
   | 'blue';
 
+export const GUTTER_WIDTH = 54;
+export const GUTTER_LINE_H = 28;
+export const GUTTER_LINES = 102; // 6 * 17 so mod-17 diff bar ticks wrap seamlessly
+
 export interface TextureCache {
   floorPatterns: Map<BiomeVariantKey, CanvasPattern | null>;
   floorTiles: Map<BiomeVariantKey, HTMLCanvasElement>;
   arenaBackdrops: Map<BiomeVariantKey, HTMLCanvasElement>;
+  gutterStrips: Map<BiomeVariantKey, HTMLCanvasElement>;
   grainTile: HTMLCanvasElement;
   grainPattern: CanvasPattern | null;
   glows: Record<GlowKind, HTMLCanvasElement>;
@@ -415,6 +420,46 @@ function bakeArenaBackdrop(pal: ResolvedPalette): HTMLCanvasElement {
   return c;
 }
 
+function bakeGutterStrip(pal: ResolvedPalette): HTMLCanvasElement {
+  const w = GUTTER_WIDTH;
+  const h = GUTTER_LINES * GUTTER_LINE_H;
+  const c = createCanvas(w, h);
+  const ctx = c.getContext('2d');
+  if (!ctx) return c;
+
+  ctx.fillStyle = pal.gutterBg;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = pal.gutterBorder;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(w - 0.75, 0);
+  ctx.lineTo(w - 0.75, h);
+  ctx.stroke();
+
+  ctx.font = `11px ${FONT_MONO}`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+
+  for (let i = 0; i < GUTTER_LINES; i++) {
+    const ln = i + 1;
+    const y = i * GUTTER_LINE_H + GUTTER_LINE_H * 0.5;
+    const mod = ln % 17;
+    if (mod === 3 || mod === 11) {
+      ctx.fillStyle = pal.diffPlus;
+      ctx.fillRect(w - 4, y - 9, 3, 18);
+    } else if (mod === 7) {
+      ctx.fillStyle = pal.diffMinus;
+      ctx.fillRect(w - 4, y - 9, 3, 18);
+    }
+    const lnStr = ln < 10 ? `00${ln}` : ln < 100 ? `0${ln}` : String(ln);
+    ctx.fillStyle = mod === 0 ? pal.gutterAccent : pal.gutterText;
+    ctx.fillText(lnStr, w - 9, y);
+  }
+
+  return c;
+}
+
 export function buildTextureCache(ctx: CanvasRenderingContext2D, initialPalette: ResolvedPalette): TextureCache {
   const glows: Record<GlowKind, HTMLCanvasElement> = {
     core: bakeGlowSprite('#ECFEFF', '#67E8F9', '#0891B2'),
@@ -435,6 +480,7 @@ export function buildTextureCache(ctx: CanvasRenderingContext2D, initialPalette:
     floorPatterns: new Map(),
     floorTiles: new Map(),
     arenaBackdrops: new Map(),
+    gutterStrips: new Map(),
     grainTile,
     grainPattern: ctx.createPattern(grainTile, 'repeat'),
     glows,
@@ -450,7 +496,7 @@ export function ensureTextureVariant(
   cache: TextureCache,
   ctx: CanvasRenderingContext2D,
   pal: ResolvedPalette,
-): { backdrop: HTMLCanvasElement; pattern: CanvasPattern | null } {
+): { backdrop: HTMLCanvasElement; pattern: CanvasPattern | null; gutterStrip: HTMLCanvasElement } {
   const key = pal.variantKey;
   let backdrop = cache.arenaBackdrops.get(key);
   if (!backdrop) {
@@ -463,11 +509,25 @@ export function ensureTextureVariant(
     cache.floorTiles.set(key, tile);
     cache.floorPatterns.set(key, ctx.createPattern(tile, 'repeat'));
   }
-  return { backdrop, pattern: cache.floorPatterns.get(key) ?? null };
+  let gutterStrip = cache.gutterStrips.get(key);
+  if (!gutterStrip) {
+    gutterStrip = bakeGutterStrip(pal);
+    cache.gutterStrips.set(key, gutterStrip);
+  }
+  return { backdrop, pattern: cache.floorPatterns.get(key) ?? null, gutterStrip };
+}
+
+/** Rebuild CanvasPattern handles when switching active target context (e.g. WebGL2 <-> Canvas2D fallback). */
+export function refreshTexturePatterns(cache: TextureCache, ctx: CanvasRenderingContext2D): void {
+  cache.grainPattern = ctx.createPattern(cache.grainTile, 'repeat');
+  for (const [key, tile] of cache.floorTiles.entries()) {
+    cache.floorPatterns.set(key, ctx.createPattern(tile, 'repeat'));
+  }
 }
 
 export function disposeTextureCache(cache: TextureCache): void {
   cache.floorPatterns.clear();
   cache.floorTiles.clear();
   cache.arenaBackdrops.clear();
+  cache.gutterStrips.clear();
 }

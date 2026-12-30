@@ -49,7 +49,7 @@ void main() {
 `;
 
 const FRAG_SRC = `#version 300 es
-precision mediump float;
+precision highp float;
 
 in vec2 vUv;
 out vec4 outColor;
@@ -87,11 +87,12 @@ void main() {
 
   vec2 uv = vUv;
   float aspect = uResolution.x / max(1.0, uResolution.y);
+  float tWrap = mod(uTime, 1024.0);
 
   // Horizontal glitch tearing bands (fake victory / singularity spike)
   if (uGlitch > 0.002) {
     float band = floor(uv.y * 28.0);
-    float n = hash11(band + floor(uTime * 18.0) * 13.7);
+    float n = hash11(band + floor(tWrap * 18.0) * 13.7);
     if (n > 0.72) {
       uv.x += (n - 0.86) * 0.065 * uGlitch;
     }
@@ -128,7 +129,8 @@ void main() {
     col = texture(uTex, uv).rgb;
   }
 
-  // Single-pass 4-tap diagonal highlight bloom-tint lift (cheap & silky)
+  // shortcut: single-pass 4-tap diagonal bloom lift avoids multi-pass blur FBOs under SwiftShader;
+  // upgrade trigger: dedicated half-res separable Gaussian blur if hardware-only GPU target is adopted.
   if (uBloomStrength > 0.002) {
     vec2 px = vec2(2.2) / max(vec2(1.0), uResolution);
     vec3 s1 = texture(uTex, uv + vec2( px.x,  px.y)).rgb;
@@ -137,7 +139,7 @@ void main() {
     vec3 s4 = texture(uTex, uv + vec2(-px.x, -px.y)).rgb;
     vec3 avg = (s1 + s2 + s3 + s4) * 0.25;
     float luma = dot(avg, vec3(0.2126, 0.7152, 0.0722));
-    float hi = smoothstep(0.56, 0.95, luma);
+    float hi = smoothstep(0.66, 0.96, luma);
     col += avg * uBloomTint * (hi * uBloomStrength);
   }
 
@@ -146,10 +148,13 @@ void main() {
     col = clamp((col - 0.5) * (1.0 + uContrastBoost) + 0.5, 0.0, 1.0);
   }
 
-  // Barely perceptible terminal scanlines
+  // Anti-aliased soft terminal scanlines (capped density eliminates 1440px moire shimmer)
   if (uScanlineAlpha > 0.001) {
-    float scan = sin(uv.y * uResolution.y * 1.5707963);
-    col *= 1.0 - (scan * 0.5 + 0.5) * uScanlineAlpha;
+    float effH = min(uResolution.y, 720.0);
+    float bandPhase = fract(vUv.y * effH * 0.25);
+    float softMask = smoothstep(0.0, 0.36, bandPhase) * (1.0 - smoothstep(0.64, 1.0, bandPhase));
+    float gentle = 0.5 + 0.5 * sin(bandPhase * 6.2831853);
+    col *= 1.0 - mix(gentle, softMask, 0.6) * (uScanlineAlpha * 0.65);
   }
 
   // Vignette & low-HP / 3 AM alarm border blend
@@ -187,6 +192,8 @@ export class PostFxPipeline {
   private texW = 0;
   private texH = 0;
   private lost = false;
+  private permanentLoss = false;
+  private restoreFailed = false;
 
   private locTex: WebGLUniformLocation | null = null;
   private locRes: WebGLUniformLocation | null = null;
@@ -207,13 +214,24 @@ export class PostFxPipeline {
   private locContrastBoost: WebGLUniformLocation | null = null;
 
   private onLost = (e: Event) => {
-    e.preventDefault();
     this.lost = true;
+    if (e.cancelable && !this.restoreFailed) {
+      e.preventDefault();
+    } else {
+      this.permanentLoss = true;
+    }
   };
 
   private onRestored = () => {
-    this.lost = false;
-    this.initResources();
+    if (this.permanentLoss) return;
+    if (this.initResources()) {
+      this.lost = false;
+      this.restoreFailed = false;
+    } else {
+      this.restoreFailed = true;
+      this.permanentLoss = true;
+      this.lost = true;
+    }
   };
 
   constructor(canvas: HTMLCanvasElement) {
@@ -310,16 +328,31 @@ export class PostFxPipeline {
   }
 
   isAvailable(): boolean {
-    return this.gl !== null && this.program !== null;
+    return this.gl !== null && this.program !== null && !this.permanentLoss;
   }
 
   isLost(): boolean {
-    return this.lost;
+    return this.lost || this.permanentLoss;
+  }
+
+  isPermanentlyLost(): boolean {
+    return this.permanentLoss;
   }
 
   render(sceneCanvas: HTMLCanvasElement, pixelW: number, pixelH: number, u: PostFxUniforms): boolean {
     const gl = this.gl;
-    if (!gl || !this.program || !this.texture || !this.vao || this.lost) {
+    if (
+      !gl ||
+      !this.program ||
+      !this.texture ||
+      !this.vao ||
+      this.lost ||
+      this.permanentLoss ||
+      !Number.isFinite(pixelW) ||
+      !Number.isFinite(pixelH) ||
+      pixelW <= 0 ||
+      pixelH <= 0
+    ) {
       return false;
     }
 
@@ -337,10 +370,13 @@ export class PostFxPipeline {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sceneCanvas);
     }
 
+    // Wrap uTime modulo 1024s before upload to preserve shader phase precision across long sessions.
+    const wrappedTime = Number.isFinite(u.time) ? ((u.time % 1024) + 1024) % 1024 : 0;
+
     gl.uniform1i(this.locTex, 0);
     gl.uniform2f(this.locRes, pixelW, pixelH);
     gl.uniform1f(this.locBypass, u.bypass ? 1.0 : 0.0);
-    gl.uniform1f(this.locTime, u.time);
+    gl.uniform1f(this.locTime, wrappedTime);
     gl.uniform1f(this.locAberration, u.aberration);
     gl.uniform2f(this.locRippleCenter, u.rippleCenterX, u.rippleCenterY);
     gl.uniform1f(this.locRippleStrength, u.rippleStrength);
