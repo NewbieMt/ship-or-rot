@@ -2,6 +2,8 @@
 
 **Zero Bloat · 50-Minute Quota Bonfire Edition**
 
+[English](#english) | [Tiếng Việt](#tiếng-việt)
+
 ```text
   ███████╗██╗  ██╗██╗██████╗      ██████╗ ██████╗     ██████╗  ██████╗ ████████╗
   ██╔════╝██║  ██║██║██╔══██╗    ██╔═══██╗██╔══██╗    ██╔══██╗██╔═══██╗╚══██╔══╝
@@ -12,11 +14,13 @@
                  PONYTAIL v5.4  ×  CAVEMAN v5.1  ·  2026
 ```
 
+## English
+
 Year 2026. Polite fluff flooded every terminal, AI agents wrote 335-line calendars to pick a Tuesday, and `node_modules` achieved sentience. You dared the terminal to burn 50 minutes of quota at full throttle with **Ponytail** and **Caveman**. Defend the glowing **Prod Core / Quota Furnace**, delete bloat, compress enemies, and ship before the 3 AM pager eats your sanity.
 
 ---
 
-## Dual-Axis Engineering Philosophy
+### Dual-Axis Engineering Philosophy
 
 Inspired by **`DietrichGebert/ponytail` v5.4.0** and **`JuliusBrussee/caveman` v5.1.0**, the game applies both philosophies literally:
 
@@ -27,7 +31,7 @@ Inspired by **`DietrichGebert/ponytail` v5.4.0** and **`JuliusBrussee/caveman` v
 
 ---
 
-## Features
+### Features
 
 - **Dual-Hero Tag-Team Combat**:
   - **Ponytail**: *The One-Liner* piercing railgun beam (applies `LINTED`), `shortcut:` deferred-damage debt ledger, `YAGNI` dash, and stationary critical charge.
@@ -65,7 +69,7 @@ Inspired by **`DietrichGebert/ponytail` v5.4.0** and **`JuliusBrussee/caveman` v
 
 ---
 
-## Controls
+### Controls
 
 | Action | Keyboard / Mouse | Gamepad | Mobile Touch (`390×844`) |
 |--------|------------------|---------|--------------------------|
@@ -82,7 +86,7 @@ Inspired by **`DietrichGebert/ponytail` v5.4.0** and **`JuliusBrussee/caveman` v
 
 ---
 
-## Architecture
+### Architecture
 
 Strict **unidirectional dependency flow** — `src/core/` imports **nothing** outside `src/core/` (zero DOM, Canvas, Audio, `Math.random()`, or `Date.now()`).
 
@@ -103,7 +107,7 @@ Strict **unidirectional dependency flow** — `src/core/` imports **nothing** ou
 
 ---
 
-## Quickstart & Verification
+### Quickstart & Verification
 
 ```bash
 # Install devDependencies only (vite, typescript, vitest — zero runtime deps!)
@@ -132,7 +136,7 @@ python3 tests/e2e/playtest.py --dist dist --mode smoke --out tests/e2e/artifacts
 python3 tests/e2e/playtest.py --dist dist --mode fallback --out tests/e2e/artifacts
 ```
 
-### Zero-CDN / 100% Local Guarantee
+#### Zero-CDN / 100% Local Guarantee
 
 - **Zero runtime dependencies** in `package.json` (`devDependencies` only: `typescript`, `vite`, `vitest`).
 - **Zero external requests / CDNs / trackers / web fonts / remote sprites or audio**.
@@ -140,7 +144,7 @@ python3 tests/e2e/playtest.py --dist dist --mode fallback --out tests/e2e/artifa
 
 ---
 
-## Git Branch Structure (`NewbieMt/ship-or-rot`)
+### Git Branch Structure (`NewbieMt/ship-or-rot`)
 
 Work is organized cleanly across branches pushed to `origin`:
 
@@ -157,7 +161,7 @@ Work is organized cleanly across branches pushed to `origin`:
 
 ---
 
-## Credits & License
+### Credits & License
 
 - Built as a 50-minute quota bonfire tribute honoring:
   - [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail) (code minimalism, zero bloat, honesty & tests)
@@ -165,3 +169,162 @@ Work is organized cleanly across branches pushed to `origin`:
 - Local fonts: Liberation / DejaVu system fonts (zero bundled external assets).
 - Note: `/ponytail-gain` inside the game displays **in-game arcade run metrics**, not real benchmark claims.
 - MIT License (or see repository terms). Now go ship something green before 3 AM.
+
+---
+
+## Tiếng Việt
+
+Năm 2026. Văn mẫu lịch sự tràn ngập mọi terminal, mấy con AI agent viết hẳn cái lịch 335 dòng chỉ để chọn một ngày thứ Ba, và `node_modules` đã thực sự giác ngộ. Bạn thách thức terminal đốt cạn 50 phút quota hết công suất cùng **Ponytail** và **Caveman**. Hãy bảo vệ lõi **Prod Core / Lò Đốt Quota** đang rực sáng, xóa sạch code phình to (bloat), nén gọn kẻ thù, và ship thẳng lên prod trước khi cái chuông trực 3 giờ sáng gặm nhấm hết tỉnh táo của bạn.
+
+---
+
+### Triết lý Kỹ thuật Hai Trục
+
+Lấy cảm hứng từ **`DietrichGebert/ponytail` v5.4.0** và **`JuliusBrussee/caveman` v5.1.0**, trò chơi áp dụng đúng nguyên xi cả hai triết lý vào từng dòng code lẫn câu thoại:
+
+| Trục | Dẫn dắt bởi | Cách vận hành trong `ship-or-rot` |
+|------|-------------|-----------------------------------|
+| **CODE** | **Ponytail** | **Zero dependency khi chạy (runtime)**, ranh giới module chặt chẽ, lõi mô phỏng (simulation core) thuần túy và tất định (deterministic), ưu tiên API trình duyệt gốc, ghi chú tường minh `// shortcut: <limit>, <upgrade trigger>` cho mọi đơn giản hóa có chủ đích, cùng kiểm thử bắt buộc unit/soak/E2E. |
+| **GIỌNG VĂN & UI** | **Caveman** | Micro-copy HUD và câu thoại anh hùng chuẩn ASD-STE100 gọn sắc, dùng số liệu/ký hiệu chính xác, không rườm rà, kèm **4 chế độ giọng nói bật/tắt trực tiếp**: `/normal`, `/caveman`, `/ultracave`, và dạng cổ ngữ mở khóa `/megacave` (`故`/`則`/`不`/`非`). |
+
+---
+
+### Tính năng Nổi bật
+
+- **Giao tranh Song Hùng Đổi Vai (Dual-Hero Tag-Team Combat)**:
+  - **Ponytail**: *The One-Liner* — tia railgun xuyên thấu (gắn hiệu ứng `LINTED`), sổ nợ sát thương trả sau `shortcut:`, cú lướt `YAGNI` dash, và đòn tụ lực chí mạng khi đứng yên.
+  - **Caveman**: *Club of Compression* — chùy nén gọn máu/giáp kẻ thù và kích hoạt chuỗi nổ dây chuyền BFS `LINTED → SHATTER`, nón lọc cắt đạn `trim-2`, và cú húc `force-push`.
+  - **Đổi vai (Tag-Swap)** (`Q` / `Tab` / `Space`, bộ đệm phím 120 ms) kèm đòn hỗ trợ Tag-Assist và tự hồi máu/năng lượng khi ngồi dự bị.
+  - **Tuyệt chiêu Đôi (`SHIP IT! / ZERO-BLOAT`)**: nhịp khựng kịch tính + vạch diff + cú đập nguyên khối `LGTM` in dòng chữ `397 → 1` đồng thời quét sạch đạn địch.
+  - **Dạng Mở Khóa `/megacave`**: ấn ký bút lông cổ điển (`故`/`則`/`不`/`非`) với thời gian hồi chiêu cực ngắn (mở khóa khi hoàn thành **Standard Run** hoặc đạt **50.000+** điểm).
+- **Lõi Prod Core, 4 Socket Phòng thủ (Turret Blocks) & Drone Cavecrew**:
+  - Gắn 4 socket phòng thủ quanh tâm `(0, 0)`: `test-summary` (Linter Laser), `wait-for` (Cache Bumper), `json-peek` (GC Magnet), và `first-error` (CI/CD Tesla Coil).
+  - Bộ 3 drone **Cavecrew** bay quanh hỗ trợ: `Investigator` (soi phantom/điểm yếu), `Builder` (dựng trụ + sửa chữa), `Reviewer` (đóng dấu debuff phân biệt bằng cả hình khối lẫn màu cho người mù màu `🔴`/`🟡`/`❓`).
+- **Thang 6 Bậc, Nâng cấp & Tiến hóa Đôi (Duo Evolutions)**:
+  - Thanh thang trực tiếp ở cạnh bên (`R1 ERASE`, `R2 REUSE`, `R3 STDLIB`, `R4 DEP SHLD`, `R5 GOLD 1L`, `R6 <20% EXEC`), lượt chọn 3 thẻ nâng cấp (`1`/`2`/`3`), và 6 dạng Tiến hóa Đôi (Duo Evolutions).
+- **9 Loại Quái Đậm Chất Lore**:
+  - `Token Leech`, `Pleasantry Siren`, `Dependency Slime` (tự phân tách nếu không dùng Stdlib/nén lại!), `Boilerplate Golem`, `Dead-Code Phantom`, `Race-Condition Wraith`, `Hallucination Mimic` (đồ nhặt giả!), `Cache-Bust Specter`, và `Benchmaxxer Turret`.
+- **3 Vùng Sinh Thái (Biomes), 4 Boss Đa Giai Đoạn & Màn Audit Bí Mật**:
+  - **Bloat Hydra** (*Legacy Monolith* — chém đứt và đốt cháy đầu rắn đang tự mọc lại).
+  - **The 335-Line Calendar** (*Boss Bí Mật* — yếu điểm chí mạng trước cổ vật `<input type="date">` nguyên bản!).
+  - **Spaghetti Leviathan** (*Vực thẳm `node_modules`* — đánh thẳng vào nút gốc!).
+  - **Infinite-Loop Singularity** (*Kỳ dị AI-Slop* — có cả biểu ngữ lỗi giả `VICTORY!` và cơ chế phá vòng lặp bằng quả cầu `exit`!).
+- **7+ Chế độ Chơi, 4 Chế độ Giọng Nói & Seed Tất Định**:
+  - `Standard Run` (10 wave · 3 biome · 3 boss)
+  - `Quota Burn` (5 phút đốt lửa tưởng niệm phiên chạy 50 phút)
+  - `/ponytail ultra` (hazard đánh 1 phát chết ngay, không có đồ nhặt dependency)
+  - `/ultracave Blitz` (màn siêu tốc 3 phút, HUD trần trụi tối giản)
+  - `Boss Rush (The Audit)` (solo liên hoàn cả 4 boss)
+  - `3 AM Pager Endless` (các biến thể `SPRINT 404+`)
+  - `Daily Seed (UTC)` & `Custom Seed` (băm an toàn qua FNV-1a; không dính XSS)
+  - Chuyển đổi trực tiếp 4 chế độ giọng nói bằng phím `V` hoặc nút trong Cài đặt: `/normal` → `/caveman` → `/ultracave` → `/megacave`.
+- **Bản địa hóa Đầy đủ EN/VI & Hỗ trợ Tiếp cận (Accessibility)**:
+  - Giao diện song ngữ **Anh / Việt** trọn vẹn với 100% phông chữ cục bộ (`Liberation Sans`/`DejaVu Sans`, `Liberation Mono`/`DejaVu Sans Mono`).
+  - Hỗ trợ `Reduced FX`, chế độ tương phản cao thân thiện người mù màu `Colorblind High-Contrast` (lấy cảm hứng từ Okabe-Ito), `Slow-Mo Assist (0.85×)`, `Auto-Fire` (tự nhắm kẻ thù gần nhất), thanh trượt tách riêng SFX/Nhạc, và `Master Mute`.
+- **Tiến trình Meta, `/ponytail-gain` & Replay Tất Định**:
+  - Tiền tệ bền vững `Commits`, bảng **Refactor Lab** 10 nút, **15 thành tựu đậm chất lore** (gồm `351K Stars`, `63 → 20`, và `HTML5 <input type="date">`), bảng xếp hạng Top-10 cục bộ, `localStorage` có đánh phiên bản kèm tự phục hồi khi JSON lỗi, bảng điểm ASCII kiểu máy thùng **`/ponytail-gain`**, và **xuất/nhập replay RLE kèm kiểm chứng tính tất định bằng FNV-1a**.
+- **Canvas2D 2.5D Đa Lớp + WebGL2 Post-FX Tùy Chọn + Web Audio Tự Sinh**:
+  - Texture cache offscreen, lightmap cộng tính độ phân giải một nửa, rig vector khớp động tự sinh, pool hiệu ứng ring-buffer, tự động hạ về Canvas2D khi thiếu WebGL2, và âm thanh SFX + nhạc nền thích ứng theo nhịp bằng Web Audio (không dùng file âm thanh ngoài).
+
+---
+
+### Bảng Điều Khiển
+
+| Hành động | Bàn phím / Chuột | Tay cầm (Gamepad) | Cảm ứng Di động (`390×844`) |
+|-----------|------------------|-------------------|-----------------------------|
+| **Di chuyển** | `WASD` / Phím mũi tên | Cần trái (Left Stick) | Cần ảo bên trái (`MOVE`) |
+| **Ngắm / Bắn** | Chuột + `LMB` *(Auto-Fire tự nhắm địch gần nhất khi thả)* | Cần phải + `RT` | Cần ảo bên phải (`AIM`) |
+| **Đổi vai (Tag-Swap)** | `Q` / `Tab` / `Space` *(bộ đệm 120 ms)* | `A` / `LB` | Nút `SWAP` |
+| **Lướt (`YAGNI`)** | `Shift` *(bộ đệm 120 ms)* | `B` / `LT` | Nút `DASH` |
+| **Kỹ năng phụ (Alt-Skill)** | `F` / `RMB` *(đã chặn menu chuột phải)* | `X` / `RB` | Nút `ALT` |
+| **Tuyệt chiêu Đôi** | `E` / `R` / `U` | `Y` | Nút `ULT` |
+| **Chọn thẻ nâng cấp** | `1` / `2` / `3` *(bấm thẻ hoặc nhấn phím)* | — | Chạm thẻ |
+| **Tạm dừng / Tiếp tục** | `P` / `Esc` | `Start` | Nút `PAUSE` |
+| **Bật / Tắt tiếng** | `M` | — | Nút `SFX ON` / `MUTED` |
+| **Đổi giọng nói** | `V` (`/normal` → `/caveman` → `/ultracave` → `/megacave`) | — | Nút chuyển trên màn hình chính / Cài đặt |
+
+---
+
+### Kiến trúc Kỹ thuật
+
+Luồng phụ thuộc **một chiều nghiêm ngặt** — `src/core/` **không import bất cứ thứ gì** bên ngoài `src/core/` (không DOM, không Canvas, không Audio, không `Math.random()`, không `Date.now()`).
+
+```text
+  src/main.ts  (Composition Root + hook ?debug=1 chỉ bật khi chủ động gọi)
+     ├──► src/core/      (Mô phỏng 60Hz thuần tất định, PRNG Mulberry32, FNV-1a,
+     │                    giao tranh, spatial hash, nội dung, meta, replay RLE, snapshot)
+     ├──► src/render/    (Canvas2D 2.5D đa lớp, texture, vector rig, FX pool,
+     │                    lightmap nửa độ phân giải, WebGL2 post-FX tùy chọn + tự lùi C2D)
+     ├──► src/audio/     (SFX Web Audio tự sinh, nhạc thích ứng, stub an toàn khi headless)
+     ├──► src/platform/  (InputManager + bộ đệm 120ms, FixedLoop, localStorage có phiên bản)
+     └──► src/ui/        (HUD không framework dùng DOM-diff, 10 màn Menu, EN/VI, styles.css)
+```
+
+- **Tọa độ Đấu trường:** không gian logic `1440 × 900` lấy tâm tại `(0, 0)` (`X ∈ [-720, +720]`, `Y ∈ [-450, +450]`), lõi Prod Core đặt tại `(0, 0)`.
+- **Giao diện Chống XSS:** chỉ dùng `document.createElement` + `textContent` (không `innerHTML`, không `eval`, không chèn HTML thô).
+- **Hook Debug Tùy Chọn:** `window.__SHIP_OR_ROT_DEBUG__` **chỉ** lộ ra khi URL có `?debug=1` (`undefined` ở URL thường).
+
+---
+
+### Hướng dẫn Chạy Nhanh & Kiểm thử
+
+```bash
+# Chỉ cài devDependencies (vite, typescript, vitest — zero runtime deps!)
+npm install
+
+# Chạy máy chủ phát triển cục bộ
+npm run dev
+
+# Kiểm tra TypeScript nghiêm ngặt + build bản phát hành
+npm run typecheck
+npm run build
+
+# Chạy unit test (RNG, lưu trữ/input/loop, giao tranh core/boss/meta/thành tựu)
+npm run test:unit
+
+# Chạy soak test đa seed thuần Node tất định (10k–36k tick + kiểm hash replay khớp từng bit)
+npm run test:soak
+
+# Chạy cả bộ unit + soak test
+npm test
+
+# Chạy trọn bộ E2E Playwright + Pillow (51 bài test, SwiftShader WebGL2 + Canvas2D fallback + 13 ảnh chụp)
+npm run test:e2e
+# Hoặc chạy riêng từng chế độ:
+python3 tests/e2e/playtest.py --dist dist --mode smoke --out tests/e2e/artifacts
+python3 tests/e2e/playtest.py --dist dist --mode fallback --out tests/e2e/artifacts
+```
+
+#### Cam kết Zero-CDN / 100% Cục Bộ
+
+- **Zero dependency khi chạy** trong `package.json` (chỉ có `devDependencies`: `typescript`, `vite`, `vitest`).
+- **Không gọi request ngoài / không CDN / không tracker / không web font / không tải sprite hay âm thanh từ xa**.
+- Dùng phông chữ hệ thống cục bộ hiển thị tiếng Việt chuẩn (`'Liberation Sans', 'DejaVu Sans'` và `'Liberation Mono', 'DejaVu Sans Mono'`).
+
+---
+
+### Cấu trúc Nhánh Git (`NewbieMt/ship-or-rot`)
+
+Mã nguồn được chia nhánh gọn gàng và đẩy đầy đủ lên `origin`:
+
+- `main` — các mốc phát hành đã kiểm chứng
+- `develop` — nhánh tích hợp chính
+- `feat/m0-scaffold` — cấu hình dự án, chốt `src/core/types.ts`, `rng.ts`, `constants.ts`
+- `feat/core-sim` — mô phỏng thuần tất định, nội dung, giao tranh, boss, meta, soak test
+- `feat/render` — Canvas2D 2.5D đa lớp + WebGL2 post-FX quad & fallback Canvas2D
+- `feat/audio` — SFX Web Audio tự sinh & nhạc nền step-sequenced thích ứng
+- `feat/ui-meta` — adapter nền tảng, HUD EN/VI, 10 màn Menu, CSS, test lưu trữ
+- `test/e2e` — bộ E2E 51 bài test độc lập bằng Python Playwright + Pillow
+- `feat/m2-integrate` — tích hợp toàn bộ phân hệ trong `src/main.ts`
+- `polish/*` — các bản vá M3/M4, trau chuốt hình ảnh và gia cố Tier 5
+
+---
+
+### Ghi công & Giấy phép
+
+- Được tạo ra như một buổi đốt lửa 50 phút quota tri ân:
+  - [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail) (code tối giản, zero bloat, trung thực & kiểm thử)
+  - [`JuliusBrussee/caveman`](https://github.com/JuliusBrussee/caveman) (súc tích chuẩn ASD-STE100, tinh thần hòn đá nhảy múa, ấn ký `/megacave`)
+- Phông chữ cục bộ: bộ phông hệ thống Liberation / DejaVu (không nhúng tài nguyên bên ngoài).
+- Lưu ý: `/ponytail-gain` trong game hiển thị **chỉ số arcade của lượt chơi**, không phải số liệu benchmark thực tế.
+- Giấy phép MIT (hoặc theo điều khoản của repository). Giờ thì ship xanh lét đi trước khi đồng hồ điểm 3 giờ sáng.
